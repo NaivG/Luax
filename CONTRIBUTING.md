@@ -96,7 +96,7 @@ We follow [Semantic Versioning](https://semver.org/):
 - **MINOR**: New features, backward compatible
 - **PATCH**: Bug fixes, backward compatible
 
-Current version: `0.3.1`
+Current version: `0.4.0`
 
 ## Testing
 

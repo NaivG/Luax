@@ -109,7 +109,7 @@ function arguments), use the
 
 ## A note on the `await` extension
 
-The Luax parser accepts the `await` keyword (added in 0.3.1) as a unary
+The Luax parser accepts the `await` keyword (added in 0.4.0) as a unary
 prefix on function call expressions. In the AST, `await foo(args)`
 parses as an `AwaitExp` whose `exp` field is the inner `FuncCallExp`:
 

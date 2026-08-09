@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-08-09
+
 ### Added
 
 - `await` keyword for host async function calls (`await <func>(...)`). `await` is a hard-reserved Luax keyword (not part of standard Lua) and is recognized in both expression and statement positions, including chained `await obj.method()` and nested `await f(await g(x))`. The VM emits a new `ACALL` opcode that suspends execution until the registered async Dart closure completes and returns the actual result.
@@ -33,6 +35,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Garbage collector:** newly allocated objects are now colored according to the current GC phase, preserving the tri-color invariant during incremental collection in line with Lua 5.3.
+- **Numeric coercion:** string-to-number conversion now uses `LuaNumber.parseInteger` and `LuaNumber.parseFloat`, allowing hexadecimal integers and floats such as `0xff` and `0x1p2` in arithmetic and numeric `for` loop bounds.
+- **Tables:** `LuaTable.shrinkArray` now removes only trailing `null` slots, preventing interior holes from shifting elements and breaking array index mapping.
 - `coroutine.resume` and `coroutine.resumeAsync` now recognize `ACALL` as a valid resume point when placing resume arguments into the interrupted call's result slots (`_placeResumeArgs`). Previously the guard only matched `CALL` and `TAILCALL`, so a `coroutine.yield` inside a Lua function reached via `await` would drop the resume arguments on the floor. The change covers the new `ACALL` opcode alongside the two original cases.
 - Event `__event_fn_map` mapping flipped from `fn→ref` to `ref→fn`. Previously, duplicate registration of the same Lua function overwrote the earlier ref in the fn-map, producing ghost listeners and registry ref leaks. Since refs from `ls.ref()` are always unique ints, the `ref→fn` layout guarantees no collision. `event.off(name, fn)` now finds all matching refs via `rawEqual` iteration. Bug report submitted by @Kfira01.
 - Listener release (`_releaseEntry`) is now idempotent: uses `EventBus.removeById`'s boolean return as a guard to skip `unRef` and fn-map cleanup when the entry has already been removed by a prior `off`, `offById`, or `removeAllListeners`.
@@ -40,6 +45,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Tests
 
+- New regression suites for GC phase-aware object coloring (`test/gc/gc_tricolor_test.dart`), hexadecimal float coercion (`test/bugfix/hex_float_parsing_test.dart`), and table-array shrinking with interior holes (`test/bugfix/shrink_array_hole_test.dart`).
 - New `await keyword` test group (`test/async/async_function_test.dart`) covering basic await, multiple return values, nested awaits, `await` on a sync host function (no-op), `await` as a statement, and `await` on a method call (table field).
 - New `Direct async call returns error tuple` test group covering the new `(nil, error)` semantics for `doStringAsync` calls, single-result truncation, and statement-call discarding.
 - New `coroutine resume after await-call` regression group (two tests) covering `_placeResumeArgs` correctness when the interrupted call is an `ACALL` — both the implicit (coroutine body) and explicit (`await` keyword) await paths.

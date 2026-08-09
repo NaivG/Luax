@@ -46,7 +46,7 @@ void main() async {
 ## Lua calling async functions
 
 > [!important]
-> `await` keyword is a custom keyword in Luax **after 0.3.1**, NOT a part of
+> `await` keyword is a custom keyword in Luax **0.4.0 and later**, NOT a part of
 > the Lua language.
 >
 > If you are using an older version of Luax, you can simply use the same

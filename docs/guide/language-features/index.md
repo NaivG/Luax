@@ -51,7 +51,7 @@ manual](https://www.lua.org/manual/5.3/). Luax does not introduce any
 incompatible syntax or semantics relative to standard Lua 5.3, with two
 notable exceptions:
 
-- **`await` is a reserved keyword** (added in Luax 0.3.1). It is only
+- **`await` is a reserved keyword** (added in Luax 0.4.0). It is only
   meaningful as a prefix to a function call expression. See the
   [Async / Await guide](../async-await.md).
 - **`event` is a global table** that is always loaded by `openLibs()`. If you
