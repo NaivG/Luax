@@ -136,6 +136,27 @@ class LuaGarbageCollector {
       final size = obj.estimatedSize;
       _totalBytes += size;
       _gcDebt += size;
+
+      // Preserve tri-color invariant for objects born mid-cycle.
+      // Mirrors luaC_newobj() in Lua 5.3 (lgc.c):
+      //   pause         → white  (default; will be re-marked in next cycle)
+      //   markPropagate → gray   (possibly reachable from a black object
+      //                            which won't re-trace; enqueue so the
+      //                            mark phase can visit it)
+      //   sweep/finalize → black (skip this cycle; next mark will
+      //                            re-evaluate reachability)
+      switch (_phase) {
+        case GcPhase.markPropagate:
+          obj.markGray();
+          _gray.add(obj);
+          break;
+        case GcPhase.sweep:
+        case GcPhase.finalize:
+          obj.markBlack();
+          break;
+        case GcPhase.pause:
+          break; // stays white
+      }
     }
   }
 

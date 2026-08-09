@@ -430,9 +430,12 @@ class LuaStateImpl with GCObject implements LuaState, LuaVM {
       return null;
     }
     if (val is String) {
-      var i = int.tryParse(val);
+      // Use the canonical parser which handles hex literals (0xff) and
+      // hex floats (0x1.8p1).  Dart's int.tryParse / double.tryParse
+      // alone reject both forms.
+      var i = LuaNumber.parseInteger(val);
       if (i != null) return i;
-      var d = double.tryParse(val);
+      var d = LuaNumber.parseFloat(val);
       if (d != null && d == d.toInt().toDouble()) return d.toInt();
       return null;
     }
@@ -452,7 +455,12 @@ class LuaStateImpl with GCObject implements LuaState, LuaVM {
       return val.toDouble();
     } else if (val is String) {
       // Lua 5.3: lua_tonumberx coerces strings to numbers.
-      return double.tryParse(val) ?? (int.tryParse(val)?.toDouble());
+      // Use the canonical parser which supports hex floats (0x1p2)
+      // and decimal ints; dart's built-in double.tryParse / int.tryParse
+      // alone reject hex floats, breaking for-loop boundaries and
+      // arith coercion.
+      return LuaNumber.parseFloat(val) ??
+          LuaNumber.parseInteger(val)?.toDouble();
     } else {
       return null;
     }

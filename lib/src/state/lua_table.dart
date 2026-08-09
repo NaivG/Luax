@@ -148,10 +148,12 @@ class LuaTable with GCObject {
   }
 
   void shrinkArray() {
-    for (int i = arr!.length - 1; i >= 0; i--) {
-      if (arr![i] == null) {
-        arr!.removeAt(i);
-      }
+    // Only remove TRAILING nulls. Removing interior nulls would shift
+    // later elements left, breaking the index mapping (Lua index i must
+    // remain at arr[i-1]). Matches real Lua 5.3 and the
+    // _cleanWeakValues() logic below.
+    while (arr!.isNotEmpty && arr!.last == null) {
+      arr!.removeLast();
     }
   }
 
