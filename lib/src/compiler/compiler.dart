@@ -1,12 +1,17 @@
 import '../binchunk/binary_chunk.dart';
 import 'ast/block.dart';
-import 'codegen/code_gen.dart';
+import 'backend/lua53_backend.dart';
+import 'builder/hir_builder.dart';
+import 'ir/ir_function.dart';
+import 'lir/lir_builder.dart';
 import 'parser/parser.dart';
 
 class Compiler {
   static Prototype compile(String chunk, String chunkName) {
     Block ast = Parser.parse(chunk, chunkName);
-    Prototype proto = CodeGen.genProto(ast);
+    IrFunction hir = HirBuilder.build(ast);
+    LirFunction lir = LirBuilder.lower(hir);
+    Prototype proto = Lua53Backend().emitModule(lir);
     _setSource(proto, chunkName);
     return proto;
   }

@@ -137,7 +137,7 @@ lib/
 └── src/
     ├── api/              # Core Lua API
     ├── binchunk/         # Binary chunk parsing
-    ├── compiler/         # Lexer, Parser, AST, CodeGen
+    ├── compiler/         # Lexer, Parser, AST, HIR/LIR pipeline
     ├── number/           # Numeric helpers
     ├── platform/         # Platform abstraction (IO/Web)
     ├── state/            # VM state (Stack, Table, Closure, etc.)

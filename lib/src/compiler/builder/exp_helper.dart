@@ -1,5 +1,7 @@
 import '../ast/exp.dart';
 
+/// Pure AST utilities — no BC dependencies. Migrated from the legacy
+/// codegen expression helper during the HIR/LIR migration.
 class ExpHelper {
   static bool isVarargOrFuncCall(Exp? exp) {
     return exp is VarargExp || exp is FuncCallExp || exp is AwaitExp;

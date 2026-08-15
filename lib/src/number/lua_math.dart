@@ -1,6 +1,3 @@
-import '../stdlib/constants.dart'
-    if (dart.library.html) '../stdlib/constants_js.dart';
-
 class LuaMath {
   static double floorDiv(double a, double b) {
     return (a / b).floorToDouble();

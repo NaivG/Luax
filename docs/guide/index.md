@@ -82,6 +82,10 @@ Task-oriented guides for using Luax. Pick a topic below to dive in.
 
 ## Internals
 
+- [Compiler IR Pipeline](compiler-ir.md) — How Luax compiles Lua source to
+  bytecode: the HIR and LIR intermediate representations, register
+  allocation, upvalue resolution, and the Lua 5.3 backend.
+
 - [Architecture](../architecture.md) — A deep-dive into the Luax VM:
   the compilation pipeline, the register-based execution model, state
   management, and the garbage collector.

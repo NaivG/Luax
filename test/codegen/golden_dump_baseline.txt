@@ -1,0 +1,29 @@
+2d02decb	empty chunk
+37641c69	local scalar
+9dd75ccf	global assignment
+36f9f0ee	arith constants
+322819d5	if chain
+439fff8d	while loop
+4857e23d	repeat loop
+f18819a0	numeric for
+33f665e5	nested numeric for
+f0256c05	generic for ipairs
+80e0ff27	generic for gmatch
+60c3d0b7	method call
+bb6fdc0e	closure upvalue
+cdd6a8a1	closure mutation
+0270a5cb	table constructor
+4d2971dd	table constructor multret
+1174db50	table constructor vararg
+b7564f33	multiple assignment
+27da1108	short circuit
+98a89c33	comparisons
+a16fb450	concat
+39d157e9	tail call
+3f7d8786	goto forward
+2d842079	goto backward
+7680e472	goto captured scope
+0bbb4d2f	large table
+d37e9b61	recursive closure
+e555baf7	vararg passthrough
+3e03292e	async call node

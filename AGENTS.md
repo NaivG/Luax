@@ -14,10 +14,13 @@ lib/
 └── src/
     ├── api/              # Core Lua API definitions (LuaState, BasicAPI, AuxLib, Type, Coroutine, Debug, VM)
     ├── binchunk/         # Binary chunk parsing and serialization
-    ├── compiler/         # Lexer, Parser, AST (exp/stat/block/node), CodeGen
+    ├── compiler/         # Lexer, Parser, AST, and the HIR/LIR code-generation pipeline
     │   ├── ast/          # AST node types (Block, Exp, Stat, Node)
-    │   ├── codegen/      # Code generation (BlockProcessor, ExpProcessor, StatProcessor, Fi2Proto, FuncInfo)
+    │   ├── backend/      # Lua53Backend — encodes LIR as Lua 5.3 Prototypes
+    │   ├── builder/      # HirBuilder — AST → HIR (scope tracking, ExpHelper)
+    │   ├── ir/           # HIR data structures (IrFunction, IrInst, IrOperand) + pass framework
     │   ├── lexer/        # Lexer (CharSequence, Token)
+    │   ├── lir/          # LirBuilder — HIR → LIR lowering, register allocation, upvalue resolution
     │   └── parser/       # Parser (BlockParser, ExpParser, PrefixExpParser, StatParser, Optimizer)
     ├── number/           # Numeric helpers (LuaMath, LuaNumber)
     ├── platform/         # Platform abstraction (platform.dart, platform_io.dart, platform_web.dart)
@@ -124,7 +127,9 @@ Example: `fix: correct upvalue capture in nested closures`
 
 ### Adding goto/label or parser features
 
-1. Work in `lib/src/compiler/parser/` and `lib/src/compiler/codegen/`.
+1. Work in `lib/src/compiler/parser/` and the HIR/LIR pipeline under
+   `lib/src/compiler/builder/`, `lib/src/compiler/ir/`,
+   `lib/src/compiler/lir/`, and `lib/src/compiler/backend/` as needed.
 2. Update AST nodes in `lib/src/compiler/ast/` if needed.
 3. Add tests in `test/codegen/` — include edge cases and stress tests.
 4. Verify with `dart test test/codegen`.

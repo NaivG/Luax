@@ -7,8 +7,6 @@ import 'token.dart';
 // Named so the jump-table switch in [_nextTokenFast] reads cleanly.
 const int _chLF = 10;
 const int _chCR = 13;
-const int _chSpace = 32;
-const int _chBang = 33;
 const int _chQuote = 34; // "
 const int _chHash = 35; // #
 const int _chPercent = 37; // %

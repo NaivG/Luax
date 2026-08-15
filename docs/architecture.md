@@ -38,9 +38,17 @@ system has three major subsystems:
    │ Parser │  Builds an AST (Block → Stmts + Exps)
    └───┬────┘
        ▼
-   ┌─────────┐
-   │ CodeGen │  Emits register-based bytecode instructions
-   └───┬─────┘
+   ┌────────────┐
+   │ HirBuilder │  AST → HIR (semantic instructions, symbolic operands)
+   └───┬────────┘
+       ▼
+   ┌────────────┐
+   │ LirBuilder │  HIR → LIR (register allocation, const/upvalue resolution)
+   └───┬────────┘
+       ▼
+   ┌──────────────┐
+   │ Lua53Backend │  Encodes LIR as Lua 5.3 bytecode instructions
+   └───┬──────────┘
        ▼
    ┌───────────┐
    │ Prototype │  Bytecode + constants + upvalue descriptors + sub-prototypes
@@ -117,50 +125,53 @@ collapses to `true`), bitwise operations on constant integers, unary
 negation/not/bnot on literals, and right-associative power operator (`^`)
 folding.
 
-### Code Generation (`lib/src/compiler/codegen/`)
+### Code Generation: HIR → LIR → Lua 5.3 Backend
 
-Code generation transforms the AST into register-based bytecode instructions.
+The compiler transforms the AST into bytecode through two intermediate
+representations (IRs) instead of the previous monolithic code generator:
 
-`CodeGen.genProto()` wraps the top-level `Block` in a `FuncDefExp` (the
-main chunk is compiled as an anonymous vararg function with `_ENV` as its
-first local variable), creates a `FuncInfo`, processes it through
-`ExpProcessor`, and converts the result to a `Prototype` via `Fi2Proto`.
+```
+ Block (AST)
+   │  HirBuilder        (lib/src/compiler/builder/)
+   ▼
+ IrFunction (HIR)       semantic instructions, symbolic operands, basic blocks
+   │  LirBuilder        (lib/src/compiler/lir/)
+   ▼
+ LirFunction (LIR)      concrete registers/const/upvalue indices, near 1:1 with opcodes
+   │  Lua53Backend      (lib/src/compiler/backend/)
+   ▼
+ Prototype
+```
 
-**FuncInfo** is the central data structure during code generation. It tracks:
+**HirBuilder** walks the AST depth-first and emits semantic HIR instructions
+into basic blocks. It tracks lexical scopes (including `goto`/label
+shadowing), reserves registers in the legacy code generator's order, interns
+constants, and records upvalue capture. Operands are symbolic: `Local`,
+`Upval`, `Const`, and short-lived `Temp` values; no physical register numbers
+exist yet.
 
-- **Register allocation** — A bump allocator with a high-water mark
-  (`maxRegs`). `allocReg(n)` reserves `n` consecutive registers;
-  `freeReg(n)` releases them.
-- **Local variables** — `LocVarInfo` entries with scope tracking, shadowing
-  via `prev` chains, and capture detection (whether a local is captured as
-  an upvalue by an inner function).
-- **Upvalues** — Resolved recursively up the parent chain. If a name is a
-  local in the immediate parent, it is captured as `instack=1`. If it is
-  an upvalue in the parent, the chain is followed until a local is found.
-- **Constants** — Deduplicated via a `Map<Object?, int>` to avoid duplicate
-  entries in the constant pool.
-- **Labels and gotos** — Forward-reference resolution with scope-aware
-  label shadowing. Pending gotos are resolved when their target label is
-  encountered.
-- **Break handling** — A stack of breakable-scope breakpoint lists, so
-  `break` jumps to the correct scope exit.
+**LirBuilder** lowers HIR to LIR. It performs the stack-style register
+allocation that mirrors the legacy `FuncInfo.allocReg` (linear-scan allocation
+is a planned follow-up), resolves upvalues against the immediate parent (with
+transitive captures pre-registered in `capturedNames`), maps constants
+to RK operands or `LOADK` loads, and inserts alignment `MOVE`s so call
+arguments, return values, `SETLIST` elements, and `CONCAT` sources sit in the
+contiguous register ranges the VM expects. One HIR instruction may expand to
+several LIR instructions (a `Branch` becomes `TEST` + `JMP`; a comparison
+becomes `EQ/LT/LE`, a fixed `JMP`, and two `LOADBOOL`s).
 
-Instructions are emitted via typed helpers: `emitABC`, `emitABx`,
-`emitAsBx`, `emitAx` encode 32-bit instructions. Higher-level emitters
-exist for every opcode.
+**Lua53Backend** encodes LIR into a `Prototype` tree. It records block start
+PCs, patches forward/backward jumps and `FORPREP`/`FORLOOP` pairs, chooses
+`LOADK` vs `LOADKX`, selects `CALL` vs `ACALL` for `await`, encodes
+comparisons in Lua 5.3's test-and-skip form, and builds upvalue descriptors
+and `LocVar` debug info from the LIR's open/close markers.
 
-**BlockProcessor** processes statements sequentially, then handles the
-return statement. Tail calls are detected when the last return value is a
-single `FuncCallExp`, emitting `TAILCALL` + `RETURN` instead of a regular
-`CALL`.
-
-**ExpProcessor** recursively processes expressions, classifying operands as
-register references, constants, upvalues, or combined RK encodings (where
-values > 0xFF index into the constant pool).
-
-**Fi2Proto** converts the `FuncInfo` tree into a `Prototype` tree,
-serializing constants, upvalue descriptors, sub-prototypes, line info, and
-local variable debug information.
+An `IrPass`/`PassManager` hook exists between HIR and LIR but is not wired
+into `Compiler` yet; it is the extension point for future optimization passes.
+The phase-A goal is byte-for-byte parity with the removed
+`lib/src/compiler/codegen/` implementation, enforced by golden bytecode-dump
+tests. See the [Compiler IR Pipeline](guide/compiler-ir.md) guide for the full
+instruction reference, lowering rules, and worked example.
 
 ### Binary Chunks (`lib/src/binchunk/`)
 
@@ -506,6 +517,13 @@ transparent awaiting inside coroutine bodies.
 **Constant folding at parse time:** The `Optimizer` performs arithmetic,
 logical, and bitwise constant folding during parsing, reducing bytecode
 size and eliminating runtime work.
+
+**Two-stage IR with byte-level parity:** Compilation goes through a semantic
+HIR and a bytecode-shaped LIR before a Lua 5.3-specific backend encodes the
+prototype. Phase A deliberately reproduces the legacy stack-style register
+allocation so the migrated compiler emits byte-identical chunks, while
+keeping an `IrPass` seam for future optimizations and linear-scan
+allocation.
 
 **Parser/AST as a separate library:** `lib/lua_parser.dart` exports only
 the AST and parser types, allowing static analysis tools to consume the
