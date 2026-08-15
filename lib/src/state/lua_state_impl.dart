@@ -27,6 +27,7 @@ import '../api/lua_vm.dart';
 import '../api/lua_debug.dart';
 import '../binchunk/binary_chunk.dart';
 import '../compiler/compiler.dart';
+import '../compiler/opt/compile_options.dart';
 import '../vm/instruction.dart';
 import '../vm/instructions.dart';
 import '../vm/opcodes.dart';
@@ -1425,10 +1426,12 @@ class LuaStateImpl with GCObject implements LuaState, LuaVM {
   }
 
   @override
-  ThreadStatus load(Uint8List chunk, String chunkName, String? mode) {
+  ThreadStatus load(Uint8List chunk, String chunkName, String? mode,
+      {CompileOptions compileOptions = CompileOptions.baseline}) {
     Prototype proto = BinaryChunk.isBinaryChunk(chunk)
         ? BinaryChunk.unDump(chunk)
-        : Compiler.compile(utf8.decode(chunk), chunkName);
+        : Compiler.compile(utf8.decode(chunk), chunkName,
+            options: compileOptions);
     Closure closure = Closure(proto);
     _stack!.push(closure);
     if (proto.upvalues.isNotEmpty) {
@@ -1872,6 +1875,13 @@ class LuaStateImpl with GCObject implements LuaState, LuaVM {
   @override
   ThreadStatus loadString(String s) {
     return load(Uint8List.fromList(utf8.encode(s)), s, "bt");
+  }
+
+  @override
+  ThreadStatus loadStringX(String s,
+      {CompileOptions compileOptions = CompileOptions.baseline}) {
+    return load(Uint8List.fromList(utf8.encode(s)), s, "bt",
+        compileOptions: compileOptions);
   }
 
   @override

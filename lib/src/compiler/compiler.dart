@@ -4,13 +4,19 @@ import 'backend/lua53_backend.dart';
 import 'builder/hir_builder.dart';
 import 'ir/ir_function.dart';
 import 'lir/lir_builder.dart';
+import 'opt/compile_options.dart';
+import 'opt/pass_pipeline.dart';
 import 'parser/parser.dart';
 
 class Compiler {
-  static Prototype compile(String chunk, String chunkName) {
+  static Prototype compile(String chunk, String chunkName,
+      {CompileOptions options = CompileOptions.baseline}) {
     Block ast = Parser.parse(chunk, chunkName);
     IrFunction hir = HirBuilder.build(ast);
+    final pipeline = PassPipeline(options);
+    pipeline.runHir(hir);
     LirFunction lir = LirBuilder.lower(hir);
+    pipeline.runLir(lir);
     Prototype proto = Lua53Backend().emitModule(lir);
     _setSource(proto, chunkName);
     return proto;

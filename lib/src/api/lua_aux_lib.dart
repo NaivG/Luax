@@ -1,3 +1,4 @@
+import '../compiler/opt/compile_options.dart';
 import 'lua_type.dart';
 
 abstract class LuaAuxLib {
@@ -45,6 +46,12 @@ abstract class LuaAuxLib {
   ThreadStatus loadFileX(String? filename, String? mode);
 
   ThreadStatus loadString(String s);
+
+  /// Variant of [loadString] that accepts [CompileOptions] so the caller
+  /// can request a specific optimization tier or the heuristic `auto`
+  /// policy. Mirrors the `loadFile` / `loadFileX` pairing.
+  ThreadStatus loadStringX(String s,
+      {CompileOptions compileOptions = CompileOptions.baseline});
 
 /* Other functions */
   String typeName2(int idx);

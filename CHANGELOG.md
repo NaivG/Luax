@@ -7,6 +7,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Compiler IR pipeline** — the legacy monolithic code generator (`CodeGen` → `FuncInfo` → `Fi2Proto`) has been replaced with a three-stage pipeline that compiles each Lua chunk through:
+  - **HIR** (`lib/src/compiler/ir/`) — semantic instructions on symbolic operands (`Local`, `Temp`, `Const`, `Upval`) grouped into basic blocks. Decoupled from any specific bytecode encoding; one HIR instruction may lower to several LIR instructions.
+  - **LIR** (`lib/src/compiler/lir/`) — bytecode-shaped instructions near 1:1 with Lua 5.3 opcodes, carrying concrete register numbers, constant-pool indices, and upvalue indices.
+  - **`Lua53Backend`** (`lib/src/compiler/backend/`) — the only component that knows how to serialize a `Prototype`.
+
+  The split introduces a clean `IrPass` seam between HIR and LIR for future passes. The default pipeline stays byte-for-byte identical to the pre-migration generator (stack-style register allocator preserved) so existing bytecode goldens remain valid. See `docs/guide/compiler-ir.md` for the full pipeline design and worked example.
+
+- **Compile-time optimization tiers** — three `OptLevel`s (`none`, `baseline`, `optimized`) under two `OptPolicy`s (`fixed`, `auto`):
+  - `baseline` (the default) is byte-for-byte identical to the pre-tiering compiler.
+  - `optimized` adds the v1 pass set:
+    - `ConstPropagationPass` (HIR) — block-local constant folding and RK-position rewrite.
+    - `MoveCoalescingPass` (HIR) — coalesces adjacent `LoadConst` / `LoadBool` / `LoadNil` + `Move` pairs; deletes `Move dst, dst`.
+    - `BranchSimplificationPass` (HIR) — collapses `Branch` whose condition is a literal constant.
+    - `LoadNilFoldingPass` (LIR peephole) — merges consecutive `LOADNIL B=0` into one with `B = count - 1`.
+  - `auto` picks the level independently for each function using `ComplexityHeuristic` — a static `FunctionMetrics`-based classifier that filters out functions the v1 passes cannot benefit from (the `hasOptimizationSurface` gate) before applying the threshold-based score.
+
+  Public API: `CompileOptions(level: ..., policy: ...)` plus an optional `compileOptions` parameter on `LuaState.load` / `loadStringX`. The `CompileOptions`, `OptLevel`, and `OptPolicy` types are re-exported from `package:luax/lua.dart`. See `docs/guide/compiler-optimization-tiers.md` and `example/compiler_optimization_tiers_example.dart`.
+
+### Tests
+
+- `test/compiler/ir_migration_test.dart` — behavioural regressions for the new pipeline (nested loops, `goto` + upvalue, generic-`for`, method calls, multi-value table constructors) plus HIR structural invariants (slot uniqueness, lifetime bounds).
+- `test/compiler/proto_structure_test.dart` — prototype invariants: `code` / `lineInfo` lengths, opcode validity, upvalue encodings, `LocVar` PC ranges, and a `BinaryChunk` round-trip.
+- `test/codegen/golden_dump_test.dart` — golden hashes of the full `BinaryChunk.dump` output for ~30 snippets, guarding byte-level parity of the baseline pipeline.
+- `test/compiler/opt_tier_test.dart`, `opt_pipeline_test.dart`, `opt_pass_test.dart` — `FunctionMetrics` counts, `ComplexityHeuristic` decisions, behavioural equivalence across all tiers, and per-pass unit tests.
+- `test/perf/compiler_opt_calibration_test.dart` — per-function metrics and threshold sweep; the calibration source for the gate and threshold defaults.
+- `test/perf/compiler_opt_tier_perf_test.dart` — compile-time cost of each tier on a curated corpus.
+- `test/perf/compiler_opt_tier_runtime_perf_test.dart` — VM execution cost of the bytecode produced by each tier, both pre-compiled (`load(binary) + pCall`) and end-to-end (`compile + load + pCall`).
+- `test/compiler/compiler_opt_tier_runtime_correctness_test.dart` — behavioural equivalence through the `Compiler → BinaryChunk.dump → load(binary) → BinaryChunk.unDump → Closure → VM` round-trip used by the runtime perf test.
+
 ## [0.4.0] - 2026-08-09
 
 ### Added

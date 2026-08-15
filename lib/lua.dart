@@ -13,6 +13,8 @@ export 'src/api/lua_type.dart';
 export 'src/api/lua_coroutine.dart';
 export 'src/api/lua_debug.dart';
 export 'src/api/lua_event_api.dart';
+export 'src/compiler/opt/compile_options.dart';
+export 'src/compiler/opt/tier_heuristic.dart';
 export 'src/event/event_bus.dart'
     show EventCallback, EventCallbackAsync; // DO NOT expose internal EventBus
 export 'src/state/lua_userdata.dart';
