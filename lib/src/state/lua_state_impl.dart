@@ -140,7 +140,6 @@ class LuaStateImpl with GCObject implements LuaState, LuaVM {
     stack.state = this;
     _pushLuaStack(stack);
     id = _genThreadId();
-    _updateThreadCache(id);
 
     // Register this thread itself as a GC object.
     _gc.register(this);
@@ -162,18 +161,11 @@ class LuaStateImpl with GCObject implements LuaState, LuaVM {
     stack.state = this;
     _pushLuaStack(stack);
     id = _genThreadId();
-    _updateThreadCache(id);
 
     _gc.register(this);
 
     // Reuse the parent thread's event bus (stored in the shared registry).
     _eventBus = _resolveEventBus();
-  }
-
-  /// Updates the thread cache with this thread
-  void _updateThreadCache(int threadId) {
-    // Store weak reference to this thread in registry
-    // This allows threads to be garbage collected when no longer referenced
   }
 
   /// 压入调用栈帧
