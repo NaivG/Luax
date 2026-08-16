@@ -2,7 +2,7 @@
 
 ## Project Overview
 
-**luax** (LuaDardo Plus fork) is a Lua 5.3 virtual machine implemented in pure Dart. It is a maintained fork that adds async function support, goto/label syntax, an exposed parser/AST for static analysis, and web platform compatibility.
+**luax** (LuaDardo Plus fork) is a Lua 5.3 virtual machine implemented in pure Dart. It is a maintained fork that adds async function support, goto/label syntax, an exposed parser/AST for static analysis, web platform compatibility, an incremental garbage collector, a bidirectional Dart/Lua event system, and compile-time optimization tiers.
 
 ## Project Structure
 
@@ -21,12 +21,15 @@ lib/
     │   ├── ir/           # HIR data structures (IrFunction, IrInst, IrOperand) + pass framework
     │   ├── lexer/        # Lexer (CharSequence, Token)
     │   ├── lir/          # LirBuilder — HIR → LIR lowering, register allocation, upvalue resolution
+    │   ├── opt/          # CompileOptions, OptLevel/OptPolicy, tier heuristic, HIR/LIR passes, IR verifier
     │   └── parser/       # Parser (BlockParser, ExpParser, PrefixExpParser, StatParser, Optimizer)
+    ├── event/            # EventBus — unified Dart/Lua event dispatch
+    ├── gc/               # Incremental garbage collector (LuaGarbageCollector, GC objects, weak tables)
     ├── number/           # Numeric helpers (LuaMath, LuaNumber)
     ├── platform/         # Platform abstraction (platform.dart, platform_io.dart, platform_web.dart)
     ├── state/            # VM state (LuaStateImpl, LuaStack, LuaTable, Closure, UpvalueHolder, LuaValue, Userdata, Arithmetic, Comparison, LuaError)
-    ├── stdlib/           # Standard libraries (Basic, Math, OS, String, Table, Coroutine, Package, LuaPattern, Constants)
-    ├── types/            # Types (Exceptions, ThreadCache)
+    ├── stdlib/           # Standard libraries (Basic, Math, OS, String, Table, Coroutine, Package, LuaPattern, UTF-8, Event, Constants)
+    ├── types/            # Types (Exceptions)
     └── vm/               # VM instructions and opcodes (Instruction, Instructions, Opcodes, FPB)
 ```
 
@@ -35,14 +38,17 @@ lib/
 ```
 test/
 ├── async/        # Async function tests
-├── bugfix/       # Bug fix regression tests (issues_test, issue13_gsub, chunkid)
-├── codegen/      # goto/label tests (goto_label, goto_gremlin, goto_torture)
+├── bugfix/       # Bug fix regression tests (issues_test, issue13_gsub, chunkid, fn_map_duplicate_ref_leak, hex_float_parsing, shrink_array_hole)
+├── codegen/      # goto/label tests (goto_label, goto_gremlin, goto_torture) + golden bytecode dumps (golden_dump_test)
+├── compiler/     # HIR/LIR pipeline & optimization tier tests (ir_migration, proto_structure, opt_tier, opt_pipeline, opt_pass)
 ├── coroutine/    # Coroutine tests
+├── event/        # Event system tests
+├── gc/           # Incremental GC tests (gc_test, gc_incremental, gc_tricolor, gc_weak_table)
 ├── module/       # Module loading tests + Lua fixtures (*.lua)
-├── perf/         # Performance benchmarks (lexer, stat_parser, fixed_stack, string_format)
+├── perf/         # Performance benchmarks (lexer, stat_parser, fixed_stack, string_format, gc, compiler opt tiers)
 ├── platform/     # Platform abstraction tests
 ├── state/        # Numeric handling tests
-└── stdlib/       # Standard library tests (basic, math, string, table, os, pattern, glados property tests)
+└── stdlib/       # Standard library tests (basic, math, string, table, os, pattern, utf8, glados property tests)
 ```
 
 ## Build and Test Commands
@@ -54,6 +60,9 @@ test/
 | `dart test` | Full test suite |
 | `dart test test/stdlib` | Standard library tests only |
 | `dart test test/codegen` | goto/label codegen tests only |
+| `dart test test/compiler` | Compiler pipeline & optimization tier tests |
+| `dart test test/gc` | Garbage collector tests |
+| `dart test test/event` | Event system tests |
 | `dart test test/async` | Async function tests only |
 | `dart test test/bugfix` | Bug fix regression tests only |
 | `dart test test/perf` | Performance benchmarks |
@@ -104,10 +113,11 @@ Example: `fix: correct upvalue capture in nested closures`
 
 | Package | Source | Notes |
 |---|---|---|
-| `sprintf` | Git (Telosnex fork) | String formatting |
+| `dart_sprintf` | Git (NaivG fork) | Lua-compatible string formatting |
 | `glados` | pub.dev | Property-based testing (dev) |
 | `lints` | ^4.0.0 | Lint rules (dev) |
 | `test` | ^1.25.0 | Test framework (dev) |
+| `vm_service` | ^15.2.0 | VM service for perf profiling (dev) |
 
 ## Common Tasks
 
@@ -133,6 +143,15 @@ Example: `fix: correct upvalue capture in nested closures`
 2. Update AST nodes in `lib/src/compiler/ast/` if needed.
 3. Add tests in `test/codegen/` — include edge cases and stress tests.
 4. Verify with `dart test test/codegen`.
+
+### Adding an optimization pass
+
+1. HIR passes live in `lib/src/compiler/opt/hir_passes/`, LIR passes in
+   `lib/src/compiler/opt/lir_passes/` — register them in `pass_pipeline.dart`.
+2. New passes must preserve baseline byte-for-byte parity; verify with
+   `test/codegen/golden_dump_test.dart` and the tier equivalence tests under
+   `test/compiler/`.
+3. Run `dart test test/compiler` and `dart analyze`.
 
 ### Adding async function support
 

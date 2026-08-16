@@ -81,10 +81,15 @@ git push -u origin fix/issue-XX
 
 ### 5. Publish New Version
 
+> [!note]
+> `pubspec.yaml` currently sets `publish_to: none` because `dart_sprintf` is a
+> git dependency, so `dart pub publish` is disabled. If publishing to pub.dev
+> becomes a goal, the sprintf dependency must first be published (or vendored).
+
 ```bash
 # Update version in pubspec.yaml
 # Update CHANGELOG.md
-dart pub publish --dry-run  # Verify
+dart pub publish --dry-run  # Verify (only once publish_to: none is lifted)
 dart pub publish
 ```
 
@@ -109,6 +114,9 @@ dart test
 # Run specific test directories
 dart test test/stdlib        # Standard library tests
 dart test test/codegen       # goto/label codegen tests
+dart test test/compiler      # Compiler pipeline & optimization tier tests
+dart test test/gc            # Garbage collector tests
+dart test test/event         # Event system tests
 dart test test/async         # Async function tests
 dart test test/perf          # Performance benchmarks
 dart test test/bugfix        # Bug fix regression tests
@@ -137,19 +145,25 @@ lib/
 └── src/
     ├── api/              # Core Lua API
     ├── binchunk/         # Binary chunk parsing
-    ├── compiler/         # Lexer, Parser, AST, HIR/LIR pipeline
+    ├── compiler/         # Lexer, Parser, AST, HIR/LIR pipeline, optimization tiers
+    │   └── opt/          # CompileOptions, tier heuristic, HIR/LIR passes
+    ├── event/            # EventBus — unified Dart/Lua event dispatch
+    ├── gc/               # Incremental garbage collector
     ├── number/           # Numeric helpers
     ├── platform/         # Platform abstraction (IO/Web)
     ├── state/            # VM state (Stack, Table, Closure, etc.)
     ├── stdlib/           # Standard libraries
-    ├── types/            # Exceptions, ThreadCache
+    ├── types/            # Exceptions
     └── vm/               # VM instructions and opcodes
 
 test/
 ├── async/                # Async function tests
 ├── bugfix/               # Regression tests
-├── codegen/              # goto/label tests
+├── codegen/              # goto/label tests + golden bytecode dumps
+├── compiler/             # HIR/LIR pipeline & optimization tier tests
 ├── coroutine/            # Coroutine tests
+├── event/                # Event system tests
+├── gc/                   # Garbage collector tests
 ├── module/               # Module loading tests + Lua fixtures
 ├── perf/                 # Performance benchmarks
 ├── platform/             # Platform tests
@@ -165,5 +179,5 @@ test/
 - [ ] Version bumped in `pubspec.yaml`
 - [ ] CHANGELOG.md updated
 - [ ] README.md updated if needed
-- [ ] `dart pub publish --dry-run` passes
+- [ ] `dart pub publish --dry-run` passes (only once `publish_to: none` is lifted)
 - [ ] Tagged release: `git tag v0.x.x`

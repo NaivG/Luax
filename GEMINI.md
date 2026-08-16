@@ -6,17 +6,18 @@
 
 ## Overview
 
-Luax is a Lua 5.3 virtual machine implemented entirely in pure Dart. It is a maintained fork of the original LuaDardo/LuaDardoPlus project, with added support for async functions, goto/label syntax, an exposed parser and AST for static analysis tooling, and web platform compatibility.
+Luax is a Lua 5.3 virtual machine implemented entirely in pure Dart. It is a maintained fork of the original LuaDardo/LuaDardoPlus project, with added support for async functions, goto/label syntax, an exposed parser and AST for static analysis tooling, web platform compatibility, an incremental garbage collector, a bidirectional Dart/Lua event system, and compile-time optimization tiers.
 
 ## Key Technologies
 
 - **Language**: Dart (SDK `>=3.0.0 <4.0.0`, null safety enabled)
 - **Emulated Language**: Lua 5.3
 - **Key Dependencies**:
-  - `sprintf` — Git dependency from Telosnex's fork, used for Lua-compatible string formatting
+  - `dart_sprintf` — Git dependency from NaivG's fork, used for Lua-compatible string formatting
   - `test` (^1.25.0) — Test framework
   - `glados` — Property-based testing library
   - `lints` (^4.0.0) — Dart lint rules
+  - `vm_service` (^15.2.0) — VM service for perf profiling (dev)
 
 ## Project Structure
 
@@ -28,33 +29,39 @@ lib/
 └── src/
     ├── api/              # Core Lua API definitions (LuaState, BasicAPI, AuxLib, Type, Coroutine, Debug, VM)
     ├── binchunk/         # Binary chunk parsing and serialization
-    ├── compiler/         # Lexer, Parser, AST (exp/stat/block/node), HIR/LIR pipeline
+    ├── compiler/         # Lexer, Parser, AST (exp/stat/block/node), HIR/LIR pipeline, optimization tiers
     │   ├── ast/          # AST node types (Block, Exp, Stat, Node)
     │   ├── backend/      # Lua53Backend — encodes LIR as Lua 5.3 Prototypes
     │   ├── builder/      # HirBuilder — AST → HIR (scope tracking, ExpHelper)
     │   ├── ir/           # HIR data structures (IrFunction, IrInst, IrOperand) + pass framework
     │   ├── lexer/        # Lexer (CharSequence, Token)
     │   ├── lir/          # LirBuilder — HIR → LIR lowering, register allocation, upvalue resolution
+    │   ├── opt/          # CompileOptions, OptLevel/OptPolicy, tier heuristic, HIR/LIR passes, IR verifier
     │   └── parser/       # Parser (BlockParser, ExpParser, PrefixExpParser, StatParser, Optimizer)
+    ├── event/            # EventBus — unified Dart/Lua event dispatch
+    ├── gc/               # Incremental garbage collector (LuaGarbageCollector, GC objects, weak tables)
     ├── number/           # Numeric helpers (LuaMath, LuaNumber)
     ├── platform/         # Platform abstraction (platform.dart, platform_io.dart, platform_web.dart)
     ├── state/            # VM state (LuaStateImpl, LuaStack, LuaTable, Closure, UpvalueHolder, LuaValue, Userdata, Arithmetic, Comparison, LuaError)
-    ├── stdlib/           # Standard libraries (Basic, Math, OS, String, Table, Coroutine, Package, LuaPattern, Constants)
-    ├── types/            # Types (Exceptions, ThreadCache)
+    ├── stdlib/           # Standard libraries (Basic, Math, OS, String, Table, Coroutine, Package, LuaPattern, UTF-8, Event, Constants)
+    ├── types/            # Types (Exceptions)
     └── vm/               # VM instructions and opcodes (Instruction, Instructions, Opcodes, FPB)
 ```
 
 ```
 test/
 ├── async/        # Async function tests
-├── bugfix/       # Bug fix regression tests (issues_test, issue13_gsub, chunkid)
-├── codegen/      # goto/label tests (goto_label, goto_gremlin, goto_torture)
+├── bugfix/       # Bug fix regression tests (issues_test, issue13_gsub, chunkid, fn_map_duplicate_ref_leak, hex_float_parsing, shrink_array_hole)
+├── codegen/      # goto/label tests (goto_label, goto_gremlin, goto_torture) + golden bytecode dumps (golden_dump_test)
+├── compiler/     # HIR/LIR pipeline & optimization tier tests (ir_migration, proto_structure, opt_tier, opt_pipeline, opt_pass)
 ├── coroutine/    # Coroutine tests
+├── event/        # Event system tests
+├── gc/           # Incremental GC tests (gc_test, gc_incremental, gc_tricolor, gc_weak_table)
 ├── module/       # Module loading tests + Lua fixtures (*.lua)
-├── perf/         # Performance benchmarks (lexer, stat_parser, fixed_stack, string_format)
+├── perf/         # Performance benchmarks (lexer, stat_parser, fixed_stack, string_format, gc, compiler opt tiers)
 ├── platform/     # Platform abstraction tests
 ├── state/        # Numeric handling tests
-└── stdlib/       # Standard library tests (basic, math, string, table, os, pattern, glados property tests)
+└── stdlib/       # Standard library tests (basic, math, string, table, os, pattern, utf8, glados property tests)
 ```
 
 ## Build and Run Commands
@@ -72,6 +79,9 @@ dart test
 # Run specific test directories
 dart test test/stdlib       # Standard library tests
 dart test test/codegen      # goto/label codegen tests
+dart test test/compiler     # Compiler pipeline & optimization tier tests
+dart test test/gc           # Garbage collector tests
+dart test test/event        # Event system tests
 dart test test/async        # Async function tests
 dart test test/perf         # Performance benchmarks
 dart test test/bugfix       # Bug fix regression tests
@@ -136,6 +146,18 @@ Platform-specific behavior is abstracted through `lib/src/platform/`, with separ
 
 `lib/debug.dart` provides a `LuaStateDebug` extension with a `printStack` method for inspecting the Lua stack during development and troubleshooting.
 
+### Incremental Garbage Collection
+
+`lib/src/gc/` implements an incremental garbage collector (`LuaGarbageCollector`) with tri-color marking and weak-table support, replacing LuaDardo's reference-counting leak-prone approach. Tests live in `test/gc/`.
+
+### Event System
+
+`lib/src/event/` provides a bidirectional Dart/Lua event bus (`EventBus`): Dart-side `on`/`onAsync`/`once`/`off`/`emit`/`emitAsync`, plus a Lua-side `event` library (`event.on`, `event.emit`, ...). Listeners from both sides share one bus; Lua can only remove its own listeners. Tests live in `test/event/`.
+
+### Compile-Time Optimization Tiers
+
+`lib/src/compiler/opt/` adds `OptLevel` (`none`/`baseline`/`optimized`) under `OptPolicy` (`fixed`/`auto`) via `CompileOptions`, passed to `LuaState.load`/`loadStringX`. The v1 pass set (const propagation, move coalescing, branch simplification, LOADNIL folding) is applied per-function; `baseline` stays byte-for-byte identical to the pre-tiering compiler (guarded by `test/codegen/golden_dump_test.dart`).
+
 ## Key Test Patterns
 
 ### Property-Based Testing with Glados
@@ -148,7 +170,7 @@ Bug fixes get regression tests in `test/bugfix/` that reference the issue number
 
 ### Performance Benchmarks
 
-Performance-sensitive code has benchmarks in `test/perf/` covering the lexer, statement parser, fixed stack operations, and string formatting. Run `dart test test/perf` to check for regressions.
+Performance-sensitive code has benchmarks in `test/perf/` covering the lexer, statement parser, fixed stack operations, string formatting, GC, and compiler optimization tiers. Run `dart test test/perf` to check for regressions.
 
 ## Common Tasks
 
@@ -192,5 +214,7 @@ import 'package:luax/debug.dart';
 4. Code generation changes go in the HIR/LIR pipeline:
    `lib/src/compiler/builder/`, `lib/src/compiler/ir/`,
    `lib/src/compiler/lir/`, and `lib/src/compiler/backend/`.
-5. Add or update tests in `test/codegen/` for goto/label changes.
-6. Run `dart test` and `dart analyze`.
+5. Optimization passes go in `lib/src/compiler/opt/` — new passes must
+   preserve baseline parity (see `test/codegen/golden_dump_test.dart`).
+6. Add or update tests in `test/codegen/` for goto/label changes.
+7. Run `dart test` and `dart analyze`.
