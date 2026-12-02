@@ -61,6 +61,26 @@ class LuaStack {
 
   int top() => _fixed ? _top : slots.length;
 
+  /// Drops every value held by this frame.
+  ///
+  /// Called when the owning Lua state is disposed. The frame must not be
+  /// used after this method returns.
+  void release() {
+    if (_fixed) {
+      for (int i = 0; i < slots.length; i++) {
+        slots[i] = null;
+      }
+    } else {
+      slots.clear();
+    }
+    _top = 0;
+    closure = null;
+    varargs = null;
+    openuvs = null;
+    pc = 0;
+    gcTop = -1;
+  }
+
   // ── Core push / pop ──────────────────────────────────────────────────
 
   void push(Object? val) {

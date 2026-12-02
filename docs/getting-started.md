@@ -136,6 +136,25 @@ See the [Dart↔Lua Interop guide](guide/dart-lua-interop.md) for the full
 push/check/call conventions, error handling with `pCall`, and reading Lua
 tables and functions from Dart.
 
+## Releasing a state
+
+Call `dispose()` when a state is no longer needed. It works like `lua_close`:
+all `__gc` finalizers run first, then the registry/global table, stacks,
+event listeners, and every GC-tracked object are released so Dart can reclaim
+them. Coroutines sharing the same heap are shut down as well.
+
+```dart
+final ls = LuaState.newState();
+ls.openLibs();
+ls.doString('print("done")');
+
+ls.dispose();
+assert(ls.isDisposed);
+```
+
+Disposing is idempotent, and disposing one state never affects an independently
+created state. A disposed state **must not** be used again.
+
 ## Next steps
 
 - [Dart↔Lua Interop](guide/dart-lua-interop.md) — the full stack protocol

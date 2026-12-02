@@ -68,6 +68,21 @@ class LuaTable with GCObject {
     LuaGarbageCollector.current?.register(this);
   }
 
+  /// Drops all contents and external references held by this table.
+  ///
+  /// Called when the owning Lua state is disposed. The table is left empty
+  /// and must not be used as part of that state afterwards.
+  void release() {
+    metatable = null;
+    arr = null;
+    map = null;
+    keys = null;
+    lastKey = null;
+    weakMode = null;
+    changed = false;
+    invalidateModeCache();
+  }
+
   bool hasMetafield(String fieldName) {
     return metatable != null && metatable!.get(fieldName) != null;
   }

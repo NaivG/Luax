@@ -25,4 +25,21 @@ abstract class LuaState extends LuaBasicAPI
   static LuaState newState() {
     return LuaStateImpl();
   }
+
+  /// Permanently shuts down this Lua state and releases its entire heap.
+  ///
+  /// Every `__gc` finalizer in the heap is run first (newest object first), then
+  /// all references to the registry/global table, call stacks, event
+  /// listeners, debug hooks, and GC-tracked objects are dropped so the Dart
+  /// garbage collector can reclaim them.
+  ///
+  /// All threads (coroutines) sharing the same registry are shut down as
+  /// well. Other, independently created states are unaffected.
+  ///
+  /// After this call [isDisposed] is `true` and the state must not be used
+  /// again. Calling [dispose] more than once is a no-op.
+  void dispose();
+
+  /// Whether [dispose] has been called on this state.
+  bool get isDisposed;
 }

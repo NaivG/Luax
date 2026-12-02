@@ -96,6 +96,8 @@ class LuaGarbageCollector {
   // ── GC state ───────────────────────────────────────────────────────
   GcPhase _phase = GcPhase.pause;
   bool _running = true;
+  bool _disposed = false;
+  bool _disposing = false;
 
   // ── Tuning ─────────────────────────────────────────────────────────
   int _pause = GcConstants.defaultPause;
@@ -119,6 +121,15 @@ class LuaGarbageCollector {
   int get cycleCount => _cycleCount;
   int get stepCount => _stepCount;
 
+  /// Whether [dispose] has shut down this collector.
+  bool get isDisposed => _disposed;
+
+  /// Whether [dispose] is currently running its `__gc` finalizers.
+  ///
+  /// Used by [LuaStateImpl.dispose] to avoid releasing a thread twice when a
+  /// finalizer calls `dispose()` re-entrantly.
+  bool get isDisposing => _disposing;
+
   int get pause => _pause;
   set pause(int v) => _pause = v;
 
@@ -132,6 +143,7 @@ class LuaGarbageCollector {
   /// Called automatically by the constructors of [LuaTable], [Closure],
   /// [Userdata], and [LuaStateImpl] via [LuaGarbageCollector.current].
   void register(GCObject obj) {
+    if (_disposed) return;
     if (_allObjects.add(obj)) {
       final size = obj.estimatedSize;
       _totalBytes += size;
@@ -192,6 +204,7 @@ class LuaGarbageCollector {
   ///
   /// Resumes the automatic collector; does **not** force a full collection cycle.
   void restart() {
+    if (_disposed || _disposing) return;
     _running = true;
   }
 
@@ -201,6 +214,7 @@ class LuaGarbageCollector {
   /// fresh full cycle is executed.  This is what `collectgarbage("collect")`
   /// maps to.
   void fullCycle() {
+    if (_disposed || _disposing) return;
     _stepCount++;
 
     // Complete any in-progress incremental cycle.
@@ -225,7 +239,7 @@ class LuaGarbageCollector {
   /// Returns `true` if the step completed a full cycle (i.e. we returned
   /// to [GcPhase.pause]).
   bool step([int amount = 0]) {
-    if (!_running) return false;
+    if (!_running || _disposed || _disposing) return false;
 
     final work = amount > 0 ? amount * 1024.0 : _gcDebt * _stepMul / 100;
 
@@ -240,7 +254,7 @@ class LuaGarbageCollector {
 
   /// Called from the VM instruction loop to check GC debt.
   void checkDebt() {
-    if (!_running) return;
+    if (!_running || _disposed || _disposing) return;
     if (_gcDebt <= 0) return;
 
     final work = (_gcDebt * _stepMul / 100).clamp(
@@ -250,6 +264,59 @@ class LuaGarbageCollector {
     _gcDebt = 0;
 
     _stepInternal(work);
+  }
+
+  /// Shut down the collector and release the entire Lua heap.
+  ///
+  /// Mirrors `lua_close`: every object with a `__gc` metamethod is finalized
+  /// first, then all tracked objects, thread stacks, weak-table registrations
+  /// and pending finalizer lists are dropped. This is called by
+  /// [LuaStateImpl.dispose]; prefer that public entry point.
+  ///
+  /// Calling this more than once is a no-op.
+  void dispose() {
+    if (_disposed || _disposing) return;
+    _disposing = true;
+    try {
+      // Finalizers must run while stacks and the registry are still alive.
+      // _callGcMetamethod already catches errors, but guard the whole pass
+      // so teardown always completes.
+      try {
+        _runAllFinalizers();
+      } catch (_) {
+        // Disposal is unconditional: ignore unexpected finalizer failures.
+      }
+
+      // Include threads created by finalizers. Registration stays enabled
+      // while _disposing for exactly this reason.
+      final threads = <LuaStateImpl>{
+        ..._allObjects.whereType<LuaStateImpl>(),
+        _state,
+      };
+      for (final thread in threads) {
+        thread.releaseHeapResources();
+      }
+
+      _allObjects.clear();
+      _tobefnz.clear();
+      _tobefnzGc.clear();
+      _weakTables.clear();
+      _gray.clear();
+      _sweepList = [];
+      _sweepIndex = 0;
+      _totalBytes = 0;
+      _gcDebt = 0;
+      _lastSurvived = 0;
+      _phase = GcPhase.pause;
+      _running = false;
+      _disposed = true;
+
+      if (identical(LuaGarbageCollector.current, this)) {
+        LuaGarbageCollector.current = null;
+      }
+    } finally {
+      _disposing = false;
+    }
   }
 
   // ── Internal step state machine ────────────────────────────────────
@@ -535,6 +602,27 @@ class LuaGarbageCollector {
 
   // ── Finalize phase ─────────────────────────────────────────────────
 
+  /// Finalize every object that has a `__gc` metamethod.
+  ///
+  /// Used by [dispose] to mimic `lua_close`. Objects are processed
+  /// newest-first, matching the LIFO order of the regular finalize phase.
+  /// The list is snapshotted before running so finalizers that allocate or
+  /// resurrect objects cannot extend the pass.
+  void _runAllFinalizers() {
+    final objects = <GCObject>[];
+    final gcFns = <Object?>[];
+    for (final obj in _allObjects) {
+      final gcFn = _getGcMetamethod(obj);
+      if (gcFn != null) {
+        objects.add(obj);
+        gcFns.add(gcFn);
+      }
+    }
+    for (int i = objects.length - 1; i >= 0; i--) {
+      _callGcMetamethod(objects[i], gcFns[i]);
+    }
+  }
+
   /// Execute all pending `__gc` metamethods.
   ///
   /// Objects are finalized in reverse order of detection (LIFO), matching
@@ -572,9 +660,13 @@ class LuaGarbageCollector {
   }
 
   void _callGcMetamethod(GCObject obj, Object? gcFn) {
-    try {
-      if (gcFn is! Closure) return;
+    if (gcFn is! Closure) return;
 
+    // pCall leaves an error value on the stack when the finalizer fails.
+    // Restore the original top so failures cannot accumulate stack values
+    // (important when dispose() runs many finalizers in one pass).
+    final top = _state.getTop();
+    try {
       _state.pushObjectRaw(gcFn);
       _state.pushObjectRaw(obj);
       _state.pCall(1, 0, 0);
@@ -582,6 +674,10 @@ class LuaGarbageCollector {
       // Errors in __gc are silently caught (matches Lua 5.3 behavior).
       // ignore: avoid_print
       print('warning: error in __gc metamethod: $e');
+    } finally {
+      if (_state.getTop() > top) {
+        _state.setTop(top);
+      }
     }
   }
 

@@ -75,8 +75,18 @@ class LuaStateImpl with GCObject implements LuaState, LuaVM {
 
   LuaStack? _stack = _newStack();
 
+  /// Set once [dispose] has released this state's heap.
+  bool _disposed = false;
+
+  /// Guards re-entrant [dispose] calls (for example from a `__gc` finalizer).
+  bool _disposing = false;
+
   /// Registry table
-  LuaTable? registry = LuaTable(0, 0);
+  ///
+  /// Initialized in the constructors, after the owning collector is known.
+  /// (A field initializer would register a throwaway table with whichever
+  /// collector happened to be current.)
+  LuaTable? registry;
 
   /// Thread status for coroutines
   ThreadStatus status = ThreadStatus.luaOk;
@@ -148,14 +158,17 @@ class LuaStateImpl with GCObject implements LuaState, LuaVM {
     _eventBus = _resolveEventBus();
   }
 
-  /// Constructor for creating a new thread (coroutine) that shares the registry
-  LuaStateImpl.newThread(LuaTable registry) {
+  /// Constructor for creating a new thread (coroutine) that shares the registry.
+  ///
+  /// [gc] should be the collector of the parent state. When omitted, the
+  /// currently active collector is used as a fallback.
+  LuaStateImpl.newThread(LuaTable registry, {LuaGarbageCollector? gc}) {
     this.registry = registry;
 
-    // Inherit the GC from the registry's owning state.
-    // The registry was created by the main thread's GC, so
-    // LuaGarbageCollector.current should already be set.
-    _gc = LuaGarbageCollector.current ?? LuaGarbageCollector(this);
+    // Inherit the parent's collector. Do not rely solely on
+    // LuaGarbageCollector.current: another independent state may have been
+    // created since the parent and made its collector current.
+    _gc = gc ?? LuaGarbageCollector.current ?? LuaGarbageCollector(this);
 
     LuaStack stack = _newStack();
     stack.state = this;
@@ -178,6 +191,58 @@ class LuaStateImpl with GCObject implements LuaState, LuaVM {
     LuaStack top = _stack!;
     _stack = top.prev;
     top.prev = null;
+  }
+
+  @override
+  bool get isDisposed => _disposed;
+
+  @override
+  void dispose() {
+    if (_disposed || _disposing) return;
+
+    _disposing = true;
+    try {
+      _gc.dispose();
+    } finally {
+      _disposing = false;
+      // The collector normally releases every thread, including this one.
+      // Cover states that were not registered with it (defensive only).
+      if (!_disposed && !_gc.isDisposing) {
+        releaseHeapResources();
+      }
+    }
+  }
+
+  /// Drops every heap reference owned by this thread.
+  ///
+  /// Called by [LuaGarbageCollector.dispose] for each thread sharing the
+  /// registry. Use [dispose] instead of calling this directly.
+  void releaseHeapResources() {
+    if (_disposed) return;
+
+    LuaStack? frame = _stack;
+    while (frame != null) {
+      final prev = frame.prev;
+      frame.release();
+      frame.prev = null;
+      frame = prev;
+    }
+    _stack = null;
+
+    registry?.release();
+    registry = null;
+
+    hookList.clear();
+    _eventBus.removeAllListeners();
+    status = ThreadStatus.luaDead;
+    _insideResumeAsync = false;
+    _disposed = true;
+  }
+
+  void _ensureAlive() {
+    if (_disposed) {
+      throw StateError('LuaState has been disposed');
+    }
   }
 
   /* metatable */
@@ -1452,12 +1517,14 @@ class LuaStateImpl with GCObject implements LuaState, LuaVM {
 
   @override
   LuaType getGlobal(String name) {
+    _ensureAlive();
     Object? t = registry!.get(luaRidxGlobals);
     return _getTable(t, name, false);
   }
 
   @override
   void pushGlobalTable() {
+    _ensureAlive();
     _stack!.push(registry!.get(luaRidxGlobals));
   }
 
@@ -1500,6 +1567,7 @@ class LuaStateImpl with GCObject implements LuaState, LuaVM {
 
   @override
   void setGlobal(String name) {
+    _ensureAlive();
     Object? t = registry!.get(luaRidxGlobals);
     Object? v = _stack!.pop();
     _setTable(t, name, v, false);
@@ -2205,9 +2273,10 @@ class LuaStateImpl with GCObject implements LuaState, LuaVM {
 
   @override
   LuaState newThread() {
+    _ensureAlive();
     // Create new thread that shares the registry (global environment)
     // Note: Does NOT push to stack - caller is responsible for that
-    LuaStateImpl newState = LuaStateImpl.newThread(registry!);
+    LuaStateImpl newState = LuaStateImpl.newThread(registry!, gc: _gc);
     return newState;
   }
 
@@ -2484,16 +2553,19 @@ class LuaStateImpl with GCObject implements LuaState, LuaVM {
 
   @override
   int on(String event, EventCallback callback) {
+    _ensureAlive();
     return _eventBus.addDartListener(event, callback, ownerId: id);
   }
 
   @override
   int onAsync(String event, EventCallbackAsync callback) {
+    _ensureAlive();
     return _eventBus.addDartListenerAsync(event, callback, ownerId: id);
   }
 
   @override
   int once(String event, EventCallback callback) {
+    _ensureAlive();
     return _eventBus.addDartListener(event, callback, ownerId: id, once: true);
   }
 
@@ -2521,11 +2593,13 @@ class LuaStateImpl with GCObject implements LuaState, LuaVM {
 
   @override
   void emit(String event, [List<dynamic> args = const []]) {
+    _ensureAlive();
     emitSyncInternal(event, args);
   }
 
   @override
   Future<void> emitAsync(String event, [List<dynamic> args = const []]) {
+    _ensureAlive();
     return emitAsyncInternal(event, args);
   }
 
