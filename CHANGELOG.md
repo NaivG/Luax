@@ -33,6 +33,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Disposal is idempotent and re-entrancy-safe: calling `dispose()` from inside a `__gc` finalizer is a no-op instead of a double release, and objects created by a finalizer are released rather than leaked into the collector.
   - After disposal the state must not be used again — the public entry points throw a `StateError` (`"LuaState has been disposed"`). See `docs/getting-started.md` for the state lifecycle notes.
 
+- **Cooperative script interruption** — `LuaState.interrupt([reason])` stops a running script from Dart:
+  - The request is checked before every bytecode instruction and throws a `LuaInterruptException` carrying `reason`, unwinding nested Lua calls, metamethods and coroutines.
+  - Interrupts are unconditional: `pcall`, `xpcall`, `coroutine.resume`, `doStringAsync` and the GC finalizer runner rethrow them instead of turning them into Lua errors.
+  - `isInterrupted` reports a pending request and `clearInterrupt()` cancels one. The request is consumed when delivered, so the state remains usable; interrupted coroutines are marked dead.
+  - The flag is stored in the shared registry, so interrupting a state also stops the coroutines it resumes. See `docs/getting-started.md` and `test/state/interrupt_test.dart`.
+
 ### Fixed
 
 - Captured locals now resolve to the slot visible where the closure was created, so shadowed same-name variables no longer capture the wrong binding.

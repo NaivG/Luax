@@ -28,6 +28,7 @@ import '../api/lua_debug.dart';
 import '../binchunk/binary_chunk.dart';
 import '../compiler/compiler.dart';
 import '../compiler/opt/compile_options.dart';
+import '../types/exceptions.dart';
 import '../vm/instruction.dart';
 import '../vm/instructions.dart';
 import '../vm/opcodes.dart';
@@ -45,6 +46,26 @@ int _threadIdCounter = 0;
 
 /// Generates a new unique thread ID
 int _genThreadId() => ++_threadIdCounter;
+
+/// Mutable interrupt request shared by all threads that share a registry.
+///
+/// Stored in the registry (like the [EventBus]) so that
+/// `coroutine.resume` on a sibling thread observes an interrupt requested on
+/// the parent state.
+class _InterruptState {
+  bool requested = false;
+  Object? reason;
+
+  void request(Object? value) {
+    requested = true;
+    reason = value;
+  }
+
+  void clear() {
+    requested = false;
+    reason = null;
+  }
+}
 
 class LuaStateImpl with GCObject implements LuaState, LuaVM {
   /// Controls the bytecode dispatch strategy.
@@ -126,6 +147,23 @@ class LuaStateImpl with GCObject implements LuaState, LuaVM {
     return bus;
   }
 
+  /// Shared interrupt request for every thread that shares this registry.
+  late final _InterruptState _interrupt;
+
+  /// Dart-internal sentinel key for storing the [_InterruptState] inside the
+  /// shared [registry] table.  Never exposed to Lua.
+  static final Object _interruptRegistryKey = Object();
+
+  /// Resolve the shared interrupt state from the [registry], creating one if
+  /// this is the first thread for the registry.
+  _InterruptState _resolveInterruptState() {
+    final existing = registry!.get(_interruptRegistryKey);
+    if (existing is _InterruptState) return existing;
+    final state = _InterruptState();
+    registry!.put(_interruptRegistryKey, state);
+    return state;
+  }
+
   /// Unique thread ID
   int id = 0;
 
@@ -156,6 +194,9 @@ class LuaStateImpl with GCObject implements LuaState, LuaVM {
 
     // Initialise (or reuse) the shared event bus for this registry.
     _eventBus = _resolveEventBus();
+
+    // Initialise (or reuse) the shared interrupt state for this registry.
+    _interrupt = _resolveInterruptState();
   }
 
   /// Constructor for creating a new thread (coroutine) that shares the registry.
@@ -179,6 +220,9 @@ class LuaStateImpl with GCObject implements LuaState, LuaVM {
 
     // Reuse the parent thread's event bus (stored in the shared registry).
     _eventBus = _resolveEventBus();
+
+    // Reuse the parent thread's interrupt state (shared registry).
+    _interrupt = _resolveInterruptState();
   }
 
   /// 压入调用栈帧
@@ -195,6 +239,32 @@ class LuaStateImpl with GCObject implements LuaState, LuaVM {
 
   @override
   bool get isDisposed => _disposed;
+
+  @override
+  void interrupt([Object? reason]) {
+    _ensureAlive();
+    _interrupt.request(reason);
+  }
+
+  @override
+  bool get isInterrupted => !_disposed && _interrupt.requested;
+
+  @override
+  void clearInterrupt() {
+    _interrupt.clear();
+  }
+
+  /// Throws [LuaInterruptException] if [interrupt] was requested.
+  ///
+  /// The request is consumed first so that the state stays usable for later
+  /// calls once the embedder has handled the exception.
+  void _checkInterrupt([_InterruptState? state]) {
+    final interrupt = state ?? _interrupt;
+    if (!interrupt.requested) return;
+    final reason = interrupt.reason;
+    interrupt.clear();
+    throw LuaInterruptException(reason);
+  }
 
   @override
   void dispose() {
@@ -839,7 +909,14 @@ class LuaStateImpl with GCObject implements LuaState, LuaVM {
     _pushLuaStack(newStack);
     setTop(nRegs);
     newStack.gcTop = nRegs;
-    _runLuaClosure();
+    try {
+      _runLuaClosure();
+    } on LuaInterruptException {
+      // Drop this frame so an interrupted state can be used again. Regular
+      // Lua errors keep their frames for traceStack().
+      _popLuaStack();
+      rethrow;
+    }
     _popLuaStack();
 
     // return results
@@ -874,7 +951,12 @@ class LuaStateImpl with GCObject implements LuaState, LuaVM {
     _pushLuaStack(newStack);
     setTop(nRegs);
     newStack.gcTop = nRegs;
-    await _runLuaClosureAsync();
+    try {
+      await _runLuaClosureAsync();
+    } on LuaInterruptException {
+      _popLuaStack();
+      rethrow;
+    }
     _popLuaStack();
 
     // return results
@@ -927,7 +1009,15 @@ class LuaStateImpl with GCObject implements LuaState, LuaVM {
     // Dart callback are tracked)
     _withGcScope(() {
       _pushLuaStack(newStack);
-      int r = c.dartFunc!.call(this);
+      int r;
+      try {
+        r = c.dartFunc!.call(this);
+      } on LuaInterruptException {
+        // Drop only this frame: coroutine.yield relies on its frame being
+        // kept for popStackFrame(), so other exceptions must unwind as before.
+        _popLuaStack();
+        rethrow;
+      }
       _popLuaStack();
 
       // return results
@@ -943,10 +1033,14 @@ class LuaStateImpl with GCObject implements LuaState, LuaVM {
     // Set GC scope so objects created during VM execution are tracked.
     _withGcScope(() {
       int gcCounter = 0;
+      // Hoisted so the per-instruction interrupt test is a single field
+      // load plus branch.
+      final _InterruptState interrupt = _interrupt;
       // Optimised dispatch loop that replaces the original triple overhead
       // (array lookup → indirect Function.call → string comparison) with a
       // single `switch` on the raw 6-bit opcode. ~10% perf win.
       for (;;) {
+        if (interrupt.requested) _checkInterrupt(interrupt);
         final int inst = fetch();
         switch (inst & 0x3F) {
           case 0:
@@ -1111,7 +1205,11 @@ class LuaStateImpl with GCObject implements LuaState, LuaVM {
   Future<void> _runLuaClosureAsync() async {
     await _withGcScopeAsync(() async {
       int gcCounter = 0;
+      // Hoisted so the per-instruction interrupt test is a single field
+      // load plus branch.
+      final _InterruptState interrupt = _interrupt;
       for (;;) {
+        if (interrupt.requested) _checkInterrupt(interrupt);
         final int inst = fetch();
         switch (inst & 0x3F) {
           // ── sync-only opcodes (unchanged) ──────────────────────────────
@@ -1448,7 +1546,15 @@ class LuaStateImpl with GCObject implements LuaState, LuaVM {
     // run closure (with GC scope guard)
     await _withGcScopeAsync(() async {
       _pushLuaStack(newStack);
-      int r = await c.dartFuncAsync!.call(this);
+      int r;
+      try {
+        r = await c.dartFuncAsync!.call(this);
+      } on LuaInterruptException {
+        // Drop only this frame: coroutine.yield relies on its frame being
+        // kept for popStackFrame(), so other exceptions must unwind as before.
+        _popLuaStack();
+        rethrow;
+      }
       _popLuaStack();
 
       // return results
@@ -1467,6 +1573,8 @@ class LuaStateImpl with GCObject implements LuaState, LuaVM {
       await callAsync(nArgs, nResults);
       return ThreadStatus.luaOk;
     } catch (e) {
+      // Interrupts are not Lua errors: never let pcall swallow them.
+      if (e is LuaInterruptException) rethrow;
       if (msgh != 0) {
         rethrow;
       }
@@ -1693,6 +1801,8 @@ class LuaStateImpl with GCObject implements LuaState, LuaVM {
       call(nArgs, nResults);
       return ThreadStatus.luaOk;
     } catch (e) {
+      // Interrupts are not Lua errors: never let pcall swallow them.
+      if (e is LuaInterruptException) rethrow;
       if (msgh != 0) {
         throw e;
       }
@@ -1834,6 +1944,8 @@ class LuaStateImpl with GCObject implements LuaState, LuaVM {
         return false;
       }
       return await pCallAsync(0, luaMultret, 0) == ThreadStatus.luaOk;
+    } on LuaInterruptException {
+      rethrow;
     } catch (e) {
       _stack!.push("$e");
       return false;
@@ -1847,6 +1959,8 @@ class LuaStateImpl with GCObject implements LuaState, LuaVM {
         return false;
       }
       return await pCallAsync(0, luaMultret, 0) == ThreadStatus.luaOk;
+    } on LuaInterruptException {
+      rethrow;
     } catch (e) {
       _stack!.push("$e");
       return false;

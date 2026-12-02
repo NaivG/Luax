@@ -42,4 +42,36 @@ abstract class LuaState extends LuaBasicAPI
 
   /// Whether [dispose] has been called on this state.
   bool get isDisposed;
+
+  /// Requests that the VM stop executing Lua code as soon as possible.
+  ///
+  /// The request is observed before the next bytecode instruction, including
+  /// inside nested Lua calls, loops, metamethods and coroutines that share
+  /// this state's registry. When it fires, a [LuaInterruptException] carrying
+  /// [reason] is thrown and unwinds all the way to the Dart caller that
+  /// started the execution — Lua-level `pcall`, `xpcall` and
+  /// `coroutine.resume` cannot catch it.
+  ///
+  /// The pending request is consumed when the exception is thrown, so the
+  /// state stays usable afterwards; use [clearInterrupt] to cancel a pending
+  /// request before it fires, and [isInterrupted] to test for one.
+  ///
+  /// On a synchronous [LuaState.call], [interrupt] can only run when control
+  /// is inside Dart code (for example a host function invoked by the script),
+  /// because Dart is single-threaded. With the async entry points
+  /// ([LuaState.callAsync], `doStringAsync`, `pCallAsync`, …) the request is
+  /// also delivered right after an awaited host future completes.
+  ///
+  /// Host functions that are already executing (e.g. a long `string.rep`)
+  /// are not preempted; the interrupt fires right after they return.
+  void interrupt([Object? reason]);
+
+  /// Whether an interrupt requested by [interrupt] has not fired yet.
+  bool get isInterrupted;
+
+  /// Cancels a pending [interrupt] request without throwing.
+  ///
+  /// Does nothing if no interrupt is pending. Has no effect on an
+  /// interrupt that has already been delivered.
+  void clearInterrupt();
 }

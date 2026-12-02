@@ -3,6 +3,7 @@ import '../state/lua_state_impl.dart';
 import '../state/lua_table.dart';
 import '../state/lua_userdata.dart';
 import '../api/lua_type.dart';
+import '../types/exceptions.dart';
 import 'gc_constants.dart';
 import 'gc_object.dart';
 
@@ -670,6 +671,9 @@ class LuaGarbageCollector {
       _state.pushObjectRaw(gcFn);
       _state.pushObjectRaw(obj);
       _state.pCall(1, 0, 0);
+    } on LuaInterruptException {
+      // Interrupts are not finalizer errors: let them stop the VM.
+      rethrow;
     } catch (e) {
       // Errors in __gc are silently caught (matches Lua 5.3 behavior).
       // ignore: avoid_print

@@ -155,6 +155,34 @@ assert(ls.isDisposed);
 Disposing is idempotent, and disposing one state never affects an independently
 created state. A disposed state **must not** be used again.
 
+## Interrupting a running script
+
+Dart can ask the VM to stop whatever Lua code is executing:
+
+```dart
+ls.register('cancel', (LuaState ls) {
+  ls.interrupt('cancelled by user');
+  return 0;
+});
+
+try {
+  await ls.doStringAsync(script);
+} on LuaInterruptException catch (e) {
+  print('stopped: ${e.reason}');
+}
+```
+
+`interrupt()` is observed before the next bytecode instruction, unwinds nested
+Lua calls, and cannot be caught by `pcall`, `xpcall`, or `coroutine.resume`.
+The request is consumed when the exception is thrown, so the state stays usable
+afterwards; `clearInterrupt()` cancels a pending request and `isInterrupted`
+reports one. The flag is shared by every coroutine of the state.
+
+For a synchronous `call`, `interrupt()` can only run from Dart code that the
+script invokes (for example a host function) because Dart is single-threaded.
+Async entry points (`doStringAsync`, `pCallAsync`, `callAsync`) deliver a
+request made during an `await` as soon as the awaited future completes.
+
 ## Next steps
 
 - [Dart↔Lua Interop](guide/dart-lua-interop.md) — the full stack protocol

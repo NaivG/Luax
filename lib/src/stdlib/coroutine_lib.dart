@@ -76,6 +76,11 @@ class CoroutineLib {
         co.resume(nArgs);
       }
     } catch (e, s) {
+      // Interrupts must escape coroutine.resume: they are not Lua errors.
+      if (e is LuaInterruptException) {
+        co.setStatus(ThreadStatus.luaDead);
+        rethrow;
+      }
       if (e is LuaYieldException) {
         final n = e.nResults;
         // Get yielded values from the yield's stack frame
@@ -143,6 +148,11 @@ class CoroutineLib {
         await co.resumeAsync(nArgs);
       }
     } catch (e, s) {
+      // Interrupts must escape coroutine.resumeAsync: they are not Lua errors.
+      if (e is LuaInterruptException) {
+        co.setStatus(ThreadStatus.luaDead);
+        rethrow;
+      }
       if (e is LuaYieldException) {
         final n = e.nResults;
         ls.pushBoolean(true);
@@ -225,6 +235,10 @@ class CoroutineLib {
           co.resume(nargs);
         }
       } catch (e) {
+        if (e is LuaInterruptException) {
+          co.setStatus(ThreadStatus.luaDead);
+          rethrow;
+        }
         if (e is LuaYieldException) {
           int n = e.nResults;
           innerLs.xmove(co, n);
