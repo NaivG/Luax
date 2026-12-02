@@ -22,16 +22,13 @@ class LoadNilFoldingPass implements LirPass {
 
   void _runBlock(LirBlock block) {
     final insts = block.insts;
-    final lines = block.lineNums;
     final outInsts = <LirInst>[];
-    final outLines = <int>[];
 
     var i = 0;
     while (i < insts.length) {
       final first = insts[i];
       if (first is! LirLoadNil || first.b != 0) {
         outInsts.add(first);
-        outLines.add(lines[i]);
         i++;
         continue;
       }
@@ -47,10 +44,8 @@ class LoadNilFoldingPass implements LirPass {
 
       if (count == 1) {
         outInsts.add(first);
-        outLines.add(lines[i]);
       } else {
         outInsts.add(LirLoadNil(first.line, first.a, count - 1));
-        outLines.add(lines[i]);
       }
       i += count;
     }
@@ -58,8 +53,5 @@ class LoadNilFoldingPass implements LirPass {
     insts
       ..clear()
       ..addAll(outInsts);
-    lines
-      ..clear()
-      ..addAll(outLines);
   }
 }

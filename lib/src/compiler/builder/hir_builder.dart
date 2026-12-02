@@ -92,10 +92,15 @@ class HirBuilder {
 
   /// Populates [fn].capturedNames with the names captured by descendant
   /// closures that resolve to an outer function (this function's upvalues).
+  ///
+  /// The defining [LocalSlot] travels with each name so shadowed locals keep
+  /// their identity until LIR upvalue resolution.
   void _recordCapturedThrough(IrFunction fn) {
-    for (final name in _cur.scope.capturedNames) {
+    for (final entry in _cur.scope.capturedLocals.entries) {
+      final name = entry.key;
       if (_cur.scope.slotOf(name) < 0) {
         fn.capturedNames.add(name);
+        fn.capturedLocals[name] = entry.value;
       }
     }
   }
@@ -276,8 +281,7 @@ class HirBuilder {
     //   FORPREP A sBx          ; skip body when init > limit
     //   body
     //   FORLOOP A sBx          ; jump back to FORPREP when continuing
-    final forPrepPcInBlock = _cur.currentBlock.insts.length + 1;
-    _emit(NumericFor(node.lineOfFor, _local('(for index)'), forPrepPcInBlock));
+    _emit(NumericFor(node.lineOfFor, _local('(for index)')));
     _emit(OpenLocal(node.lineOfFor, node.varName, base + 3));
     _processBlock(node.block);
     _closeUpvalsAtEnd(node.block.lastLine);
@@ -503,6 +507,7 @@ class HirBuilder {
         continue;
       }
       if (_isOuterUpval(name)) {
+        _cur.scope.markCaptured(name);
         _emit(SetUpval(node.lastLine, name, vOp));
         continue;
       }
@@ -1083,7 +1088,7 @@ class HirBuilder {
       {bool internal = false,
       bool activateScope = true,
       bool reserveNow = true}) {
-    _cur.fn.locals.add(LocalSlot(name, slot, _cur.emitCount));
+    _cur.fn.locals.add(LocalSlot(name, slot, _cur.emitCount, owner: _cur.fn));
     if (reserveNow) {
       _emit(ReserveLocal(0, slot));
     }

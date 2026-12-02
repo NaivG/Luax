@@ -46,7 +46,8 @@ class ConstPropagationPass implements IrPass {
         out.add(inst);
         continue;
       }
-      out.addAll(_rewrite(fn, inst, nextBlockId, localFacts, tempFacts));
+      final rewritten = _rewrite(fn, inst, nextBlockId, localFacts, tempFacts);
+      out.addAll(rewritten);
       if (_isBarrier(inst)) {
         unreachable = true;
         localFacts.clear();
@@ -58,6 +59,11 @@ class ConstPropagationPass implements IrPass {
         // first iteration, so drop them at the boundary.
         localFacts.clear();
         tempFacts.clear();
+      } else if (_mayInvokeUserCode(inst) && !_isPrimitiveOnly(rewritten)) {
+        // User code can mutate any local captured as an upvalue, even
+        // through an unrelated call or metamethod. Temps are not
+        // addressable, so their facts remain valid.
+        localFacts.clear();
       }
     }
 
@@ -89,7 +95,9 @@ class ConstPropagationPass implements IrPass {
     }
 
     if (inst is Branch) {
-      final fact = _factOf(inst.cond, localFacts, tempFacts);
+      final cond = inst.cond;
+      final fact =
+          cond is Const ? cond.ref : _factOf(cond, localFacts, tempFacts);
       if (fact != null) {
         if (_isTruthy(fact.value)) {
           // True path: fall-through into the next block when the builder
@@ -108,8 +116,8 @@ class ConstPropagationPass implements IrPass {
     }
 
     if (inst is BinOp) {
-      final left = _rkOperand(inst.left, localFacts, tempFacts);
-      final right = _rkOperand(inst.right, localFacts, tempFacts);
+      final left = _rk(inst.left, localFacts, tempFacts);
+      final right = _rk(inst.right, localFacts, tempFacts);
       if (left is Const && right is Const) {
         final folded = _foldBinOp(fn, inst, left.ref, right.ref);
         if (folded != null) {
@@ -151,15 +159,8 @@ class ConstPropagationPass implements IrPass {
     Map<int, ConstRef> localFacts,
     Map<int, ConstRef> tempFacts,
   ) {
-    IrOperand rk(IrOperand op) {
-      final fact = _factOf(op, localFacts, tempFacts);
-      return fact == null ? op : Const(fact);
-    }
+    IrOperand rk(IrOperand op) => _rk(op, localFacts, tempFacts);
 
-    if (inst is BinOp) {
-      return BinOp(
-          inst.line, inst.dst, inst.kind, rk(inst.left), rk(inst.right));
-    }
     if (inst is GetTable) {
       return GetTable(inst.line, inst.dst, inst.src, rk(inst.key));
     }
@@ -189,10 +190,7 @@ class ConstPropagationPass implements IrPass {
     final floatFolded = _foldFloatArith(fn, inst, a, b);
     if (floatFolded != null) return floatFolded;
 
-    final cmpFolded = _foldComparison(inst, a, b);
-    if (cmpFolded != null) return cmpFolded;
-
-    return _foldLogical(fn, inst, a, b);
+    return _foldComparison(inst, a, b);
   }
 
   IrInst? _foldIntArith(IrFunction fn, BinOp inst, Object? a, Object? b) {
@@ -291,17 +289,6 @@ class ConstPropagationPass implements IrPass {
     }
   }
 
-  IrInst? _foldLogical(IrFunction fn, BinOp inst, Object? a, Object? b) {
-    switch (inst.kind) {
-      case BinOpKind.and_:
-        return _loadConst(fn, inst.line, inst.dst, _isTruthy(a) ? b : a);
-      case BinOpKind.or_:
-        return _loadConst(fn, inst.line, inst.dst, _isTruthy(a) ? a : b);
-      default:
-        return null;
-    }
-  }
-
   IrInst? _foldUnOp(IrFunction fn, UnOp inst, ConstRef srcRef) {
     final v = srcRef.value;
     switch (inst.kind) {
@@ -348,7 +335,7 @@ class ConstPropagationPass implements IrPass {
     return null;
   }
 
-  IrOperand _rkOperand(
+  IrOperand _rk(
     IrOperand op,
     Map<int, ConstRef> localFacts,
     Map<int, ConstRef> tempFacts,
@@ -453,6 +440,37 @@ class ConstPropagationPass implements IrPass {
     } else if (inst is TForCall) {
       kill(inst.generator);
     }
+  }
+
+  /// True when [rewritten] contains only primitive-constant work, which
+  /// cannot dispatch a metamethod and therefore cannot mutate a captured
+  /// local. Constant-folded loads and all-constant arithmetic/concat fall
+  /// into this category.
+  bool _isPrimitiveOnly(List<IrInst> rewritten) {
+    if (rewritten.length != 1) return false;
+    final inst = rewritten.single;
+    if (inst is LoadConst || inst is LoadBool || inst is LoadNil) return true;
+    if (inst is BinOp) return inst.left is Const && inst.right is Const;
+    if (inst is UnOp) return inst.src is Const;
+    if (inst is Concat) return inst.srcs.every((src) => src is Const);
+    if (inst is Len) return inst.src is Const;
+    return false;
+  }
+
+  /// Instructions that can run arbitrary Lua code (calls and metamethods).
+  /// Any such instruction may mutate a captured local, invalidating every
+  /// fact about locals. Temps cannot be captured, so they are unaffected.
+  bool _mayInvokeUserCode(IrInst inst) {
+    return inst is Call ||
+        inst is BinOp ||
+        inst is UnOp ||
+        inst is Concat ||
+        inst is Len ||
+        inst is GetTable ||
+        inst is SetTable ||
+        inst is GetTabUp ||
+        inst is SetTabUp ||
+        inst is Self;
   }
 
   bool _isBarrier(IrInst inst) {

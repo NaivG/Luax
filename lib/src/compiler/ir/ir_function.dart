@@ -8,6 +8,10 @@ class LocalSlot {
   final String name;
   final int slot;
 
+  /// Function that declares this local. Used to disambiguate shadowed
+  /// captures during upvalue resolution.
+  final IrFunction? owner;
+
   /// Global HIR-instruction ordinal at which this slot becomes live for
   /// register-allocation purposes (inclusive).
   final int startEmit;
@@ -15,7 +19,8 @@ class LocalSlot {
   /// Global HIR-instruction ordinal after which the slot is no longer live
   /// (exclusive). Set by the builder when the declaring scope exits.
   int endEmit;
-  LocalSlot(this.name, this.slot, this.startEmit, {this.endEmit = 1 << 30});
+  LocalSlot(this.name, this.slot, this.startEmit,
+      {this.endEmit = 1 << 30, this.owner});
 }
 
 class IrBlock {
@@ -50,6 +55,14 @@ class IrFunction {
   /// Names from enclosing functions that this function captures.
   final Set<String> capturedNames = <String>{};
 
+  /// Capture-site binding for each entry in [capturedNames].
+  ///
+  /// [capturedNames] alone is ambiguous when an enclosing function declares
+  /// two same-named locals in different scopes. The [LocalSlot] stored here
+  /// identifies the exact slot that was visible where the closure was
+  /// created, so LIR upvalue resolution never re-resolves by name.
+  final Map<String, LocalSlot> capturedLocals = <String, LocalSlot>{};
+
   /// All local-variable slots in declaration order. Each local also carries
   /// its lexical-scope metadata.
   final List<LocalSlot> locals = <LocalSlot>[];
@@ -58,6 +71,11 @@ class IrFunction {
   /// Stored as a list of values; order = insertion order.
   final List<Object?> consts = <Object?>[];
   final Map<Object?, int> _constIndex = <Object?, int>{};
+
+  /// Float constants are interned separately because Dart considers `1` and
+  /// `1.0` equal (and gives them the same hash). Lua 5.3 keeps integer and
+  /// float constants distinct — collapsing them changes `math.type`.
+  final Map<double, int> _floatConstIndex = <double, int>{};
 
   IrFunction({
     this.name = '',
@@ -75,6 +93,14 @@ class IrFunction {
   }
 
   int internConst(Object? value) {
+    if (value is double) {
+      final idx = _floatConstIndex[value];
+      if (idx != null) return idx;
+      final newIdx = consts.length;
+      consts.add(value);
+      _floatConstIndex[value] = newIdx;
+      return newIdx;
+    }
     final idx = _constIndex[value];
     if (idx != null) return idx;
     final newIdx = consts.length;

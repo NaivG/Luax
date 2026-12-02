@@ -3,7 +3,6 @@ import 'package:luax/src/compiler/ir/ir_function.dart';
 import 'package:luax/src/compiler/ir/ir_inst.dart';
 import 'package:luax/src/compiler/ir/ir_operand.dart';
 import 'package:luax/src/compiler/lir/lir_builder.dart';
-import 'package:luax/src/compiler/opt/hir_passes/branch_simplification_pass.dart';
 import 'package:luax/src/compiler/opt/hir_passes/const_propagation_pass.dart';
 import 'package:luax/src/compiler/opt/hir_passes/move_coalescing_pass.dart';
 import 'package:luax/src/compiler/opt/ir_verifier.dart';
@@ -75,6 +74,46 @@ void main() {
       expect(jump.targetBlockId, block1.id);
       expect(jump.closeFromSlot, 3);
     });
+
+    test('removes a branch on a literal true const with fall-through', () {
+      final fn = IrFunction(name: 'fixture');
+      final block0 = fn.newBlock();
+      final block1 = fn.newBlock();
+      block0
+          .add(Branch(0, Const(intern(fn, true)), block1.id, block1.id, null));
+
+      const ConstPropagationPass().run(fn);
+
+      expect(block0.insts, isEmpty);
+    });
+
+    test('rewrites a literal false const condition into a jump', () {
+      final fn = IrFunction(name: 'fixture');
+      final block0 = fn.newBlock();
+      final block1 = fn.newBlock();
+      block0.add(Branch(0, Const(intern(fn, false)), -1, block1.id, 9));
+
+      const ConstPropagationPass().run(fn);
+
+      final jump = block0.insts.single as Jump;
+      expect(jump.targetBlockId, block1.id);
+      expect(jump.closeFromSlot, 9);
+    });
+
+    test('calls invalidate tracked local facts but keep temp facts', () {
+      final fn = IrFunction(name: 'fixture');
+      final block = fn.newBlock();
+      block.add(LoadConst(0, Local('x', 0), intern(fn, 1)));
+      block.add(LoadConst(0, Temp(0), intern(fn, 2)));
+      block.add(Call(0, Temp(1), 0, 0, CallKind.sync));
+      block.add(BinOp(0, Temp(2), BinOpKind.add, Local('x', 0), Temp(0)));
+
+      const ConstPropagationPass().run(fn);
+
+      final folded = block.insts.last as BinOp;
+      expect(folded.left, isA<Local>());
+      expect(folded.right, isA<Const>());
+    });
   });
 
   group('MoveCoalescingPass', () {
@@ -134,33 +173,6 @@ void main() {
     });
   });
 
-  group('BranchSimplificationPass', () {
-    test('removes a branch on a true const condition with fall-through', () {
-      final fn = IrFunction(name: 'fixture');
-      final block0 = fn.newBlock();
-      final block1 = fn.newBlock();
-      block0
-          .add(Branch(0, Const(intern(fn, true)), block1.id, block1.id, null));
-
-      const BranchSimplificationPass().run(fn);
-
-      expect(block0.insts, isEmpty);
-    });
-
-    test('rewrites a false const condition into a jump', () {
-      final fn = IrFunction(name: 'fixture');
-      final block0 = fn.newBlock();
-      final block1 = fn.newBlock();
-      block0.add(Branch(0, Const(intern(fn, false)), -1, block1.id, 9));
-
-      const BranchSimplificationPass().run(fn);
-
-      final jump = block0.insts.single as Jump;
-      expect(jump.targetBlockId, block1.id);
-      expect(jump.closeFromSlot, 9);
-    });
-  });
-
   group('LoadNilFoldingPass', () {
     test('folds consecutive single-register LOADNILs', () {
       final hir = HirBuilder.build(Parser.parse('local a, b, c', '=fixture'));
@@ -188,7 +200,6 @@ void main() {
       // Inject a marker between the first two LIR nils.
       final targetBlock = lir.blocks.first;
       targetBlock.insts.insert(1, LirMove(0, 9, 9));
-      targetBlock.lineNums.insert(1, 0);
 
       const LoadNilFoldingPass().run(lir);
 
@@ -206,7 +217,6 @@ void main() {
       const passes = [
         ConstPropagationPass(),
         MoveCoalescingPass(),
-        BranchSimplificationPass(),
       ];
       const snippets = [
         'return 1 + 2',

@@ -19,13 +19,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Compile-time optimization tiers** — three `OptLevel`s (`none`, `baseline`, `optimized`) under two `OptPolicy`s (`fixed`, `auto`):
   - `baseline` (the default) is byte-for-byte identical to the pre-tiering compiler.
   - `optimized` adds the v1 pass set:
-    - `ConstPropagationPass` (HIR) — block-local constant folding and RK-position rewrite.
+    - `ConstPropagationPass` (HIR) — block-local constant folding, RK-position rewrite, and collapsing of branches whose condition is a known or literal constant. Local facts are invalidated by calls and metamethod-capable operations.
     - `MoveCoalescingPass` (HIR) — coalesces adjacent `LoadConst` / `LoadBool` / `LoadNil` + `Move` pairs; deletes `Move dst, dst`.
-    - `BranchSimplificationPass` (HIR) — collapses `Branch` whose condition is a literal constant.
     - `LoadNilFoldingPass` (LIR peephole) — merges consecutive `LOADNIL B=0` into one with `B = count - 1`.
   - `auto` picks the level independently for each function using `ComplexityHeuristic` — a static `FunctionMetrics`-based classifier that filters out functions the v1 passes cannot benefit from (the `hasOptimizationSurface` gate) before applying the threshold-based score.
 
   Public API: `CompileOptions(level: ..., policy: ...)` plus an optional `compileOptions` parameter on `LuaState.load` / `loadStringX`. The `CompileOptions`, `OptLevel`, and `OptPolicy` types are re-exported from `package:luax/lua.dart`. See `docs/guide/compiler-optimization-tiers.md` and `example/compiler_optimization_tiers_example.dart`.
+
+- **Deterministic state disposal** — `LuaState.dispose()` and the `LuaState.isDisposed` getter release a state's whole heap on demand, mirroring `lua_close`:
+  - Every `__gc` finalizer runs first (newest object first, matching the regular LIFO finalize order) while the registry and stacks are still alive. An error raised inside a finalizer is caught and never aborts teardown; the finalizer's stack frame is restored afterwards so failures cannot leak stack values.
+  - The registry/global table, all call-stack frames, event listeners, debug hooks, and every GC-tracked object are then dropped, so the Dart garbage collector can reclaim them.
+  - All threads (coroutines) sharing the same registry are shut down as well. Independently created states are unaffected.
+  - Disposal is idempotent and re-entrancy-safe: calling `dispose()` from inside a `__gc` finalizer is a no-op instead of a double release, and objects created by a finalizer are released rather than leaked into the collector.
+  - After disposal the state must not be used again — the public entry points throw a `StateError` (`"LuaState has been disposed"`). See `docs/getting-started.md` for the state lifecycle notes.
+
+### Fixed
+
+- Captured locals now resolve to the slot visible where the closure was created, so shadowed same-name variables no longer capture the wrong binding.
+- Integer and float constants are interned separately, preserving Lua 5.3 distinctions such as `1` vs `1.0` in `math.type`.
+- `ConstPropagationPass` drops local facts after calls and metamethod-capable operations, which can mutate captured upvalues.
+- Parser logical folding no longer collapses `x or await f()` into a multi-value `AwaitExp`.
+- Coroutine threads now inherit their parent state's garbage collector explicitly instead of relying on the ambient "current" collector, which could otherwise bind a thread to an unrelated, independently created state.
 
 ### Tests
 
@@ -37,6 +51,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `test/perf/compiler_opt_tier_perf_test.dart` — compile-time cost of each tier on a curated corpus.
 - `test/perf/compiler_opt_tier_runtime_perf_test.dart` — VM execution cost of the bytecode produced by each tier, both pre-compiled (`load(binary) + pCall`) and end-to-end (`compile + load + pCall`).
 - `test/compiler/compiler_opt_tier_runtime_correctness_test.dart` — behavioural equivalence through the `Compiler → BinaryChunk.dump → load(binary) → BinaryChunk.unDump → Closure → VM` round-trip used by the runtime perf test.
+- `test/gc/dispose_test.dart` — disposal semantics: heap release, idempotency, LIFO `__gc` ordering, finalizer-error tolerance, objects created by a finalizer, the re-entrancy guard, event-listener cleanup, coroutine shutdown, collector inheritance, and independence between states.
 
 ## [0.4.0] - 2026-08-09
 

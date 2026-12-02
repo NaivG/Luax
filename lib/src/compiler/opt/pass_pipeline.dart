@@ -3,7 +3,6 @@ import '../ir/ir_pass.dart';
 import '../lir/lir_builder.dart';
 import '../lir/lir_pass.dart';
 import 'compile_options.dart';
-import 'hir_passes/branch_simplification_pass.dart';
 import 'hir_passes/const_propagation_pass.dart';
 import 'hir_passes/move_coalescing_pass.dart';
 import 'lir_passes/load_nil_folding_pass.dart';
@@ -68,7 +67,6 @@ class PassPipeline {
         return const [
           ConstPropagationPass(),
           MoveCoalescingPass(),
-          BranchSimplificationPass(),
         ];
     }
   }

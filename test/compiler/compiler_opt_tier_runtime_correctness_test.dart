@@ -98,8 +98,8 @@ void main() {
       return #summarize(build_items(50))
     ''',
 
-    // goto/label — exercises BranchSimplificationPass's control-flow
-    // rewrites.
+    // goto/label — exercises constant branch rewriting in the
+    // control-flow graph.
     r'''
       local function find(xs, target)
         local i = 1
@@ -182,6 +182,26 @@ void main() {
         rows[#rows + 1] = string.format("[%s] %d", tag, i * 7)
       end
       return table.concat(rows, "\n")
+    ''',
+
+    // A call can mutate a captured local through an upvalue. The optimizer
+    // must not keep propagating the pre-call constant value.
+    r'''
+      local x = 1
+      local function mutate() x = 2 end
+      mutate()
+      return x + 0
+    ''',
+
+    // Metamethods are user code too: indexing a table can mutate a
+    // captured local before a later constant-folded expression reads it.
+    r'''
+      local x = 1
+      local t = setmetatable({}, {
+        __index = function() x = 5 return 0 end,
+      })
+      local _ = t.missing
+      return x + 0
     ''',
   ];
 

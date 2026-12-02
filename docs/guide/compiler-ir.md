@@ -91,8 +91,12 @@ The files live under `lib/src/`, so none of this is public API.
   (`startEmit` inclusive, `endEmit` exclusive).
 - `capturedNames` — names from *enclosing* functions captured by this function
   or one of its descendants. It drives upvalue resolution at LIR time.
+- `capturedLocals` — the defining `LocalSlot` for each captured name, recorded
+  where the closure was built. This disambiguates shadowed same-name locals,
+  since a later lookup by name alone could select the wrong scope.
 - `consts` — the constant pool in insertion order, deduplicated by equality
-  through `internConst`.
+  through `internConst`. Integer and float constants are interned in separate
+  maps so `1` and `1.0` remain distinct Lua values.
 
 `IrBlock` is just a list of `IrInst`s; each instruction carries its source
 line number.
@@ -169,8 +173,8 @@ HIR op granularity is semantic, not encoding-level. The main categories:
 
 **Control flow**
 
-- `NumericFor base, forPrepPcInBlock` / `LoopBack base` — the FORPREP and
-  FORLOOP halves of a numeric `for`.
+- `NumericFor base` / `LoopBack base` — the FORPREP and FORLOOP halves of a
+  numeric `for`.
 - `IterFor generator, nResults, blockId` / `TForCall generator, nResults` —
   the TFORLOOP and TFORCALL halves of a generic `for`.
 - `Branch cond, trueBlockId, falseBlockId` — the true path falls through into
@@ -223,7 +227,8 @@ the legacy `processExp` walk. A few behaviors are worth knowing:
 - **Upvalue capture.** `Scope.markCaptured` bubbles a captured name up to the
   function root; `IrFunction.capturedNames` then contains every outer name
   that must appear in this function's upvalue table — even when only a
-  *nested* closure references it.
+  *nested* closure references it. The defining `LocalSlot` travels alongside
+  the name in `capturedLocals`, preserving shadowed-variable identity.
 - **Operand classification.** `_regOperand` and `_rkOperand` mirror the legacy
   `ARG_REG`/`ARG_RK` rules: visible locals are used in place, literals become
   `Const` when their pool index fits the RK field, and everything else is
@@ -232,10 +237,10 @@ the legacy `processExp` walk. A few behaviors are worth knowing:
 ## HIR passes
 
 `ir_pass.dart` defines `IrPass` and `PassManager`, giving the pipeline a
-natural seam between HIR construction and LIR lowering. No passes are wired
-into `Compiler` yet — this is the extension point for future
-constant/peephole optimizations, validation passes, and the planned
-linear-scan register allocator.
+natural seam between HIR construction and LIR lowering. `PassPipeline` wires
+the tier-selected pass lists into `Compiler`; see
+[compiler-optimization-tiers.md](./compiler-optimization-tiers.md) for the
+pass contracts and the `none`/`baseline`/`optimized` policy.
 
 ## LIR — lowering and register allocation
 
@@ -243,7 +248,8 @@ linear-scan register allocator.
 
 `LirBuilder.lower(hir, {parent})` produces a `LirFunction`:
 
-- `blocks` — `LirBlock`s carrying `LirInst`s plus parallel `lineNums`.
+- `blocks` — `LirBlock`s carrying `LirInst`s. Each instruction owns its
+  source line number, so no parallel line array is needed.
 - `maxStackSize` — high-water mark of the register allocator (minimum 2).
 - `upvalNames` / `upvals` — name → index map and per-index
   `LirUpval(instack, idx)` encodings.
@@ -252,8 +258,9 @@ linear-scan register allocator.
 - `subFuncs` — lowered children, built after the parent so upvalue resolution
   can walk the parent chain.
 
-`LirInst` is near 1:1 with Lua 5.3 encodings: `LirMove`, `LirLoadK`,
-`LirLoadKx` + `LirExtraArg`, `LirLoadNil`, `LirLoadBool`, `LirCall`
+`LirInst` is near 1:1 with Lua 5.3 encodings: `LirMove`, `LirLoadK`
+(the backend expands oversized pool indices to `LOADKX` + `EXTRAARG`),
+`LirLoadNil`, `LirLoadBool`, `LirCall`
 (with `async`), `LirTailCall`, `LirReturn`, `LirVararg`, `LirClosure`,
 `LirNewTable`, `LirSetList`, `LirGetTable`/`LirSetTable`, `LirGetUpval`/
 `LirSetUpval`, `LirGetTabUp`/`LirSetTabUp`, `LirSelf`, `LirUnaryOp`,
@@ -301,19 +308,23 @@ ranges.
 ### Upvalue resolution
 
 `_ensureUpval` resolves each name against the immediate parent
-`LirFunction`:
+`LirFunction` using the capture-site binding recorded in
+`IrFunction.capturedLocals`:
 
-1. If the name is a local slot of the immediate parent → `instack = true`,
-   `idx = parent.localSlots[slot]` (the parent's *physical* register, not its
-   lexical slot).
+1. If the binding's defining function is the immediate parent → `instack =
+   true`, `idx = parent.localSlots[binding.slot]` (the parent's *physical*
+   register, not its lexical slot).
 2. Otherwise, if it is already an upvalue of the immediate parent →
    `instack = false`, `idx = parentUpvalIdx`.
-3. Fallback → `instack = true, idx = 0` (the `_ENV` case for chunks).
+3. For the synthetic chunk wrapper, `_ENV` is slot 0 of the imaginary parent
+   frame → `instack = true, idx = 0`.
 
-`IrFunction.capturedNames` is pre-resolved so names captured only by *nested*
-closures still get prototype upvalue entries in intermediate functions —
-each level in the parent chain then finds the name as an existing upvalue of
-its immediate parent (case 2).
+Resolving by name alone would be wrong when an enclosing function declares
+two same-named locals in different scopes; the capture-site slot keeps the
+two bindings distinct. `IrFunction.capturedNames` is pre-resolved so names
+captured only by *nested* closures still get prototype upvalue entries in
+intermediate functions — each level in the parent chain then finds the name
+as an existing upvalue of its immediate parent (case 2).
 
 ### Control-flow lowering
 

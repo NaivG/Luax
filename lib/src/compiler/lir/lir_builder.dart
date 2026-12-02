@@ -60,14 +60,7 @@ class LirUpval {
 class LirBlock {
   final int id;
   final List<LirInst> insts;
-  final List<int> lineNums;
-  LirBlock(this.id)
-      : insts = <LirInst>[],
-        lineNums = <int>[];
-  void add(LirInst inst, int line) {
-    insts.add(inst);
-    lineNums.add(line);
-  }
+  LirBlock(this.id) : insts = <LirInst>[];
 }
 
 /// Sealed family of LIR instructions. Each variant maps 1:1 to one or more
@@ -89,12 +82,6 @@ class LirLoadK extends LirInst {
   final int a;
   final int bx;
   LirLoadK(super.line, this.a, this.bx);
-}
-
-/// r[a] = kst[extra_arg] (when kx index too large)
-class LirLoadKx extends LirInst {
-  final int a;
-  LirLoadKx(super.line, this.a);
 }
 
 /// r[a],...,r[a+b] = nil
@@ -294,11 +281,6 @@ class LirTForLoop extends LirInst {
   LirTForLoop(super.line, this.a, this.sBx, this.targetBlockId);
 }
 
-class LirExtraArg extends LirInst {
-  final int ax;
-  LirExtraArg(super.line, this.ax);
-}
-
 /// Local-variable debug-info open marker: backend records startPC.
 class LirOpenLocal extends LirInst {
   final String name;
@@ -320,7 +302,6 @@ class _State {
   int usedRegs = 0;
   int maxRegs = 0;
   final List<LirInst> currentInsts = <LirInst>[];
-  final List<int> currentLineNums = <int>[];
 
   final Map<String, int> _upvalNames = <String, int>{};
   final List<LirUpval> _upvals = <LirUpval>[];
@@ -358,7 +339,7 @@ class _State {
     int ord = 0;
     for (final hBlock in hir.blocks) {
       for (final inst in hBlock.insts) {
-        for (final op in _operandsOf(inst)) {
+        for (final op in operandsOf(inst)) {
           if (op is Temp) _lastUse[op.id] = ord;
         }
         ord++;
@@ -376,21 +357,18 @@ class _State {
 
     // Walk HIR blocks in order, lowering each instruction.
     int ord2 = 0;
-    for (int bi = 0; bi < hir.blocks.length; bi++) {
-      final hBlock = hir.blocks[bi];
+    for (final hBlock in hir.blocks) {
       final lBlock = LirBlock(hBlock.id);
       currentInsts.clear();
-      currentLineNums.clear();
       for (final inst in hBlock.insts) {
         _ordinal = ord2++;
         _lower(inst);
       }
       lBlock.insts.addAll(currentInsts);
-      lBlock.lineNums.addAll(currentLineNums);
       lBlocks.add(lBlock);
     }
 
-    // Build the LIR result first so sub-functions can use its
+    // Build the LIR function first so sub-functions can use its
     // `upvalNames` / `upvals` for upvalue-resolution encoding.
     final self = LirFunction(
       ir: hir,
@@ -400,30 +378,15 @@ class _State {
       line: hir.line,
       lastLine: hir.lastLine,
       blocks: lBlocks,
-      subFuncs: const <LirFunction>[],
+      subFuncs: <LirFunction>[],
       upvalNames: Map<String, int>.from(_upvalNames),
       upvals: List<LirUpval>.from(_upvals),
       localSlots: Map<int, int>.from(_declaredLocalSlots),
     );
-    final children = <LirFunction>[];
     for (final sub in hir.subFuncs) {
-      children.add(LirBuilder.lower(sub, parent: self));
+      self.subFuncs.add(LirBuilder.lower(sub, parent: self));
     }
-    // Patch subFuncs in self now that we have them.
-    final result = LirFunction(
-      ir: self.ir,
-      maxStackSize: self.maxStackSize,
-      numParams: self.numParams,
-      isVararg: self.isVararg,
-      line: self.line,
-      lastLine: self.lastLine,
-      blocks: self.blocks,
-      subFuncs: children,
-      upvalNames: self.upvalNames,
-      upvals: self.upvals,
-      localSlots: self.localSlots,
-    );
-    return result;
+    return self;
   }
 
   int allocReg() {
@@ -465,13 +428,9 @@ class _State {
       if (k == null) {
         throw Exception("LoadConst with null poolIdx: ${inst.ref.value}");
       }
-      if (k < (1 << 18)) {
-        currentInsts.add(LirLoadK(inst.line, a, k));
-      } else {
-        currentInsts.add(LirLoadKx(inst.line, a));
-        currentInsts.add(LirExtraArg(inst.line, k));
-      }
-      currentLineNums.add(inst.line);
+      // The backend expands indices beyond the Bx field into
+      // LOADKX + EXTRAARG, so LIR always uses the single logical form.
+      currentInsts.add(LirLoadK(inst.line, a, k));
     } else if (inst is LoadNil) {
       final a = _resolveOperand(inst.dst);
       // r[a..a+b] = nil where b = (number of consecutive nils - 1).
@@ -480,16 +439,13 @@ class _State {
       // emit B=0 (single nil) which is functionally identical at the BC
       // level — multi-nil folding is a peephole pass candidate.
       currentInsts.add(LirLoadNil(inst.line, a, 0));
-      currentLineNums.add(inst.line);
     } else if (inst is LoadBool) {
       final a = _resolveOperand(inst.dst);
       currentInsts.add(LirLoadBool(inst.line, a, inst.value ? 1 : 0, 0));
-      currentLineNums.add(inst.line);
     } else if (inst is Move) {
       final a = _resolveOperand(inst.dst);
       final b = _resolveOperand(inst.src);
       currentInsts.add(LirMove(inst.line, a, b));
-      currentLineNums.add(inst.line);
     } else if (inst is BinOp) {
       _lowerBinOp(inst);
     } else if (inst is UnOp) {
@@ -500,46 +456,38 @@ class _State {
       final a = _resolveOperand(inst.dst);
       final b = _resolveOperand(inst.src);
       currentInsts.add(LirUnaryOp(inst.line, a, b, UnOpKind.len));
-      currentLineNums.add(inst.line);
     } else if (inst is GetTable) {
       final a = _resolveOperand(inst.dst);
       final b = _resolveOperand(inst.src);
       final c = _resolveRK(inst.key, inst.line);
       currentInsts.add(LirGetTable(inst.line, a, b, c));
-      currentLineNums.add(inst.line);
     } else if (inst is SetTable) {
       final a = _resolveOperand(inst.src);
       final b = _resolveRK(inst.key, inst.line);
       final c = _resolveRK(inst.value, inst.line);
       currentInsts.add(LirSetTable(inst.line, a, b, c));
-      currentLineNums.add(inst.line);
     } else if (inst is GetUpval) {
       final a = _resolveOperand(inst.dst);
       final b = _ensureUpval(inst.name);
       currentInsts.add(LirGetUpval(inst.line, a, b));
-      currentLineNums.add(inst.line);
     } else if (inst is SetUpval) {
       final a = _resolveOperand(inst.src);
       final b = _ensureUpval(inst.name);
       currentInsts.add(LirSetUpval(inst.line, a, b));
-      currentLineNums.add(inst.line);
     } else if (inst is GetTabUp) {
       final a = _resolveOperand(inst.dst);
       final b = _resolveOperand(inst.upval);
       final c = _resolveRK(inst.key, inst.line);
       currentInsts.add(LirGetTabUp(inst.line, a, b, c));
-      currentLineNums.add(inst.line);
     } else if (inst is SetTabUp) {
       final a = _resolveOperand(inst.upval);
       final b = _resolveRK(inst.key, inst.line);
       final c = _resolveRK(inst.value, inst.line);
       currentInsts.add(LirSetTabUp(inst.line, a, b, c));
-      currentLineNums.add(inst.line);
     } else if (inst is NewTable) {
       final a = _resolveOperand(inst.dst);
       currentInsts.add(LirNewTable(
           inst.line, a, _encodeFb(inst.nArr), _encodeFb(inst.nRec)));
-      currentLineNums.add(inst.line);
     } else if (inst is SetList) {
       final a = _resolveOperand(inst.dst);
       // SETLIST reads R(A+1)..R(A+B); move the element temps (which may
@@ -549,11 +497,9 @@ class _State {
         final reg = _resolveOperand(inst.elements[i]);
         if (reg != expected) {
           currentInsts.add(LirMove(inst.line, expected, reg));
-          currentLineNums.add(inst.line);
         }
       }
       currentInsts.add(LirSetList(inst.line, a, inst.count, inst.chunk));
-      currentLineNums.add(inst.line);
     } else if (inst is Call) {
       _lowerCall(inst);
     } else if (inst is TailCall) {
@@ -563,7 +509,6 @@ class _State {
       final b = inst.nArgs == -1 ? 0 : inst.nArgs + 1;
       if (inst.nArgs >= 1) _occupyReg(a + inst.nArgs);
       currentInsts.add(LirTailCall(inst.line, a, b));
-      currentLineNums.add(inst.line);
     } else if (inst is Self) {
       final a = _resolveOperand(inst.dst);
       final b = _resolveOperand(inst.src);
@@ -572,17 +517,14 @@ class _State {
       // register window even when no Dart-side temp tracks it.
       _occupyReg(a + 1);
       currentInsts.add(LirSelf(inst.line, a, b, c));
-      currentLineNums.add(inst.line);
     } else if (inst is Vararg) {
       final a = _resolveOperand(inst.dst);
       final b = inst.n == -1 ? 0 : inst.n + 1;
       currentInsts.add(LirVararg(inst.line, a, b));
-      currentLineNums.add(inst.line);
       _bindResultSlots(inst.resultSlots, a, inst.line);
     } else if (inst is Closure) {
       final a = _resolveOperand(inst.dst);
       currentInsts.add(LirClosure(inst.line, a, inst.subFuncId));
-      currentLineNums.add(inst.line);
     } else if (inst is Return) {
       final a = inst.n == 0 ? 0 : _resolveOperand(inst.dst);
       // RETURN reads R(A)..R(A+B-1); align multi-value result temps.
@@ -592,13 +534,11 @@ class _State {
           final reg = _resolveOperand(inst.resultSlots[k]);
           if (reg != expected) {
             currentInsts.add(LirMove(inst.line, expected, reg));
-            currentLineNums.add(inst.line);
           }
         }
       }
       final b = inst.n == -1 ? 0 : inst.n + 1;
       currentInsts.add(LirReturn(inst.line, a, b));
-      currentLineNums.add(inst.line);
     } else if (inst is NumericFor) {
       _lowerNumericFor(inst);
     } else if (inst is LoopBack) {
@@ -608,20 +548,16 @@ class _State {
     } else if (inst is TForCall) {
       final a = _resolveOperand(inst.generator);
       currentInsts.add(LirTForCall(inst.line, a, inst.nResults));
-      currentLineNums.add(inst.line);
     } else if (inst is CloseUpvals) {
       // Translated to JMP with A field set.
       // We model it as a Jmp to next instruction; the backend reads
       // closeFromSlot and encodes it in the A field.
       currentInsts.add(
           LirJmp(inst.line, inst.fromSlot, 0, inst.fromSlot, -1, fixed: true));
-      currentLineNums.add(inst.line);
     } else if (inst is OpenLocal) {
       currentInsts.add(LirOpenLocal(inst.line, inst.name, inst.slot));
-      currentLineNums.add(inst.line);
     } else if (inst is CloseLocal) {
       currentInsts.add(LirCloseLocal(inst.line, inst.slot, inst.debugDelta));
-      currentLineNums.add(inst.line);
       final reg = _localSlots.remove(inst.slot);
       if (reg != null) {
         // Legacy `removeLocVar` assumes LIFO scope nesting; close markers
@@ -642,7 +578,6 @@ class _State {
       final a = _resolveOperand(inst.dst);
       final b = _resolveOperand(inst.src);
       currentInsts.add(LirTestSet(inst.line, a, b, inst.c));
-      currentLineNums.add(inst.line);
     } else if (inst is Branch) {
       _lowerBranch(inst);
     }
@@ -693,99 +628,6 @@ class _State {
     for (final reg in toFree) {
       if (usedRegs - 1 == reg) freeReg();
     }
-  }
-
-  /// All operands referenced by [inst] (for liveness analysis).
-  List<IrOperand> _operandsOf(IrInst inst) {
-    final ops = <IrOperand>[];
-    void add(IrOperand? op) {
-      if (op != null) ops.add(op);
-    }
-
-    void addAll(List<IrOperand> list) => ops.addAll(list);
-    if (inst is Reserve) {
-      add(inst.dst);
-    } else if (inst is LoadConst) {
-      add(inst.dst);
-    } else if (inst is LoadNil) {
-      add(inst.dst);
-    } else if (inst is LoadBool) {
-      add(inst.dst);
-    } else if (inst is Move) {
-      add(inst.dst);
-      add(inst.src);
-    } else if (inst is BinOp) {
-      add(inst.dst);
-      add(inst.left);
-      add(inst.right);
-    } else if (inst is UnOp) {
-      add(inst.dst);
-      add(inst.src);
-    } else if (inst is Concat) {
-      add(inst.dst);
-      addAll(inst.srcs);
-    } else if (inst is Len) {
-      add(inst.dst);
-      add(inst.src);
-    } else if (inst is GetTable) {
-      add(inst.dst);
-      add(inst.src);
-      add(inst.key);
-    } else if (inst is SetTable) {
-      add(inst.src);
-      add(inst.key);
-      add(inst.value);
-    } else if (inst is GetUpval) {
-      add(inst.dst);
-    } else if (inst is SetUpval) {
-      add(inst.src);
-    } else if (inst is GetTabUp) {
-      add(inst.dst);
-      add(inst.upval);
-      add(inst.key);
-    } else if (inst is SetTabUp) {
-      add(inst.upval);
-      add(inst.key);
-      add(inst.value);
-    } else if (inst is NewTable) {
-      add(inst.dst);
-    } else if (inst is SetList) {
-      add(inst.dst);
-      addAll(inst.elements);
-    } else if (inst is Call) {
-      add(inst.func);
-      addAll(inst.args);
-      addAll(inst.resultSlots);
-    } else if (inst is TailCall) {
-      add(inst.func);
-      addAll(inst.args);
-    } else if (inst is Self) {
-      add(inst.dst);
-      add(inst.src);
-      add(inst.key);
-    } else if (inst is Vararg) {
-      add(inst.dst);
-      addAll(inst.resultSlots);
-    } else if (inst is Closure) {
-      add(inst.dst);
-    } else if (inst is Return) {
-      add(inst.dst);
-      addAll(inst.resultSlots);
-    } else if (inst is NumericFor) {
-      add(inst.base);
-    } else if (inst is LoopBack) {
-      add(inst.base);
-    } else if (inst is IterFor) {
-      add(inst.generator);
-    } else if (inst is TForCall) {
-      add(inst.generator);
-    } else if (inst is TestSet) {
-      add(inst.dst);
-      add(inst.src);
-    } else if (inst is Branch) {
-      add(inst.cond);
-    }
-    return ops;
   }
 
   /// Binds the registers of temps defined by [inst] (dst positions),
@@ -847,7 +689,7 @@ class _State {
   /// first, so a subsequent allocReg reuses the highest freed slot).
   void _freeAtLastUse(IrInst inst) {
     final toFree = <int>[];
-    for (final op in _operandsOf(inst)) {
+    for (final op in operandsOf(inst)) {
       if (op is Temp) {
         if (_lastUse[op.id] == null || _lastUse[op.id]! > _ordinal) continue;
         final reg = _tempSlots[op.id];
@@ -913,7 +755,6 @@ class _State {
         // register that stays live until the consuming instruction.
         final t = allocReg();
         currentInsts.add(LirLoadK(line, t, idx));
-        currentLineNums.add(line);
         _rkScratch.add(t);
         return t;
       }
@@ -926,14 +767,14 @@ class _State {
     final existing = _upvalNames[name];
     if (existing != null) return existing;
     final idx = _upvals.length;
-    // Phase A upvalue resolver: walk the parent chain to decide if this
-    // upvalue is captured from a local slot of an enclosing function
-    // (instack=1) or from an upvalue of the immediate parent (instack=0).
+
+    // The capture-site binding disambiguates shadowed same-name locals:
+    // re-looking up the name in the parent would pick the wrong slot.
+    final binding = hir.capturedLocals[name];
     if (parent != null) {
       final p = parent!;
-      final parentHirSlot = p.ir.locals.indexWhere((l) => l.name == name);
-      if (parentHirSlot >= 0) {
-        final physical = p.localSlots[parentHirSlot] ?? parentHirSlot;
+      if (binding != null && identical(binding.owner, p.ir)) {
+        final physical = p.localSlots[binding.slot] ?? binding.slot;
         _upvals.add(LirUpval(true, physical));
         _upvalNames[name] = idx;
         return idx;
@@ -945,10 +786,14 @@ class _State {
         return idx;
       }
     }
-    // Fallback (shouldn't normally be reached for _ENV).
-    _upvals.add(const LirUpval(true, 0));
-    _upvalNames[name] = idx;
-    return idx;
+    if (binding != null && binding.owner == null) {
+      // The synthetic chunk-wrapper scope supplies `_ENV` at slot 0.
+      _upvals.add(LirUpval(true, binding.slot));
+      _upvalNames[name] = idx;
+      return idx;
+    }
+    throw StateError("cannot resolve upvalue '$name' in function "
+        "'${hir.name}': no capture-site binding");
   }
 
   void _lowerBinOp(BinOp inst) {
@@ -958,7 +803,6 @@ class _State {
     final kind = inst.kind;
     if (_isArithBitwise(kind)) {
       currentInsts.add(LirBinaryOp(inst.line, a, b, c, kind));
-      currentLineNums.add(inst.line);
       return;
     }
     // Comparison ops: EQ/LT/LE. These use the pattern:
@@ -970,13 +814,9 @@ class _State {
     //   LOADBOOL r[a], 1, 0
     // This pattern is replicated here.
     currentInsts.add(LirBinaryOp(inst.line, a, b, c, kind));
-    currentLineNums.add(inst.line);
     currentInsts.add(LirJmp(inst.line, 0, 1, null, -1, fixed: true));
-    currentLineNums.add(inst.line);
     currentInsts.add(LirLoadBool(inst.line, a, 0, 1));
-    currentLineNums.add(inst.line);
     currentInsts.add(LirLoadBool(inst.line, a, 1, 0));
-    currentLineNums.add(inst.line);
   }
 
   bool _isArithBitwise(BinOpKind k) {
@@ -1003,7 +843,6 @@ class _State {
     final a = _resolveOperand(inst.dst);
     final b = _resolveOperand(inst.src);
     currentInsts.add(LirUnaryOp(inst.line, a, b, inst.kind));
-    currentLineNums.add(inst.line);
   }
 
   void _lowerConcat(Concat inst) {
@@ -1024,7 +863,6 @@ class _State {
         final s = allocReg();
         scratch.add(s);
         currentInsts.add(LirMove(inst.line, s, srcRegs[i]));
-        currentLineNums.add(inst.line);
       } else {
         scratch.add(null);
       }
@@ -1034,7 +872,6 @@ class _State {
       final src = scratch[i] ?? srcRegs[i];
       if (src != target) {
         currentInsts.add(LirMove(inst.line, target, src));
-        currentLineNums.add(inst.line);
       }
     }
     for (int i = n - 1; i >= 0; i--) {
@@ -1043,7 +880,6 @@ class _State {
     if (usedRegs <= a + n) usedRegs = a + n + 1;
     if (usedRegs > maxRegs) maxRegs = usedRegs;
     currentInsts.add(LirConcat(inst.line, a, a + 1, a + n));
-    currentLineNums.add(inst.line);
   }
 
   void _lowerNumericFor(NumericFor inst) {
@@ -1051,7 +887,6 @@ class _State {
     // sBx is patched at the backend by computing the offset between
     // this FORPREP's pc and the FORLOOP's pc.
     currentInsts.add(LirForPrep(inst.line, a, 0, -1));
-    currentLineNums.add(inst.line);
   }
 
   void _lowerLoopBack(LoopBack inst) {
@@ -1059,13 +894,11 @@ class _State {
     // sBx is patched at the backend to point back to the matching FORPREP
     // earlier in the same block.
     currentInsts.add(LirForLoop(inst.line, a, 0, -1));
-    currentLineNums.add(inst.line);
   }
 
   void _lowerIterFor(IterFor inst) {
     final a = _resolveOperand(inst.generator);
     currentInsts.add(LirTForLoop(inst.line, a + 2, 0, inst.blockId));
-    currentLineNums.add(inst.line);
   }
 
   void _lowerCall(Call inst) {
@@ -1080,7 +913,6 @@ class _State {
     if (inst.nArgs >= 1) _occupyReg(a + inst.nArgs);
     currentInsts
         .add(LirCall(inst.line, a, b, c, async: inst.kind == CallKind.async));
-    currentLineNums.add(inst.line);
     // Multi-result calls write R(A)..R(A+nRet-1); bind the result slots
     // (assigned after the call) to those registers.
     _bindResultSlots(inst.resultSlots, a, inst.line);
@@ -1099,7 +931,6 @@ class _State {
       final reg = _resolveOperand(args.first);
       if (reg != base) {
         currentInsts.add(LirMove(line, base, reg));
-        currentLineNums.add(line);
       }
       return;
     }
@@ -1108,7 +939,6 @@ class _State {
       final reg = _resolveOperand(args[i]);
       if (reg != expected) {
         currentInsts.add(LirMove(line, expected, reg));
-        currentLineNums.add(line);
       }
     }
   }
@@ -1138,14 +968,12 @@ class _State {
         inst.closeFromSlot,
         inst.targetBlockId);
     currentInsts.add(jmp);
-    currentLineNums.add(inst.line);
   }
 
   void _lowerJump(Jump inst) {
     final jmp = LirJmp(inst.line, inst.closeFromSlot ?? 0, 0,
         inst.closeFromSlot, inst.targetBlockId);
     currentInsts.add(jmp);
-    currentLineNums.add(inst.line);
   }
 
   void _lowerBranch(Branch inst) {
@@ -1154,9 +982,7 @@ class _State {
     // The true path falls through into the block that immediately follows;
     // the JMP (taken on the false path) targets the false block.
     currentInsts.add(LirTest(inst.line, a, 0));
-    currentLineNums.add(inst.line);
     final jmp = LirJmp(inst.line, 0, 0, inst.closeFromSlot, inst.falseBlockId);
     currentInsts.add(jmp);
-    currentLineNums.add(inst.line);
   }
 }

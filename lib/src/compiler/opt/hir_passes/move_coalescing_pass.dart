@@ -52,7 +52,7 @@ class MoveCoalescingPass implements IrPass {
 
       final src = _dstOf(inst);
       final next = i + 1 < block.insts.length ? block.insts[i + 1] : null;
-      if (src != null &&
+      if (src is Temp &&
           next is Move &&
           _sameOperand(next.src, src) &&
           _useCount(src, tempUses, localUses) == 1 &&
@@ -105,7 +105,7 @@ class MoveCoalescingPass implements IrPass {
       IrFunction fn, Map<int, int> tempUses, Map<int, int> localUses) {
     for (final block in fn.blocks) {
       for (final inst in block.insts) {
-        for (final op in _readOperandsOf(inst)) {
+        for (final op in readOperandsOf(inst)) {
           if (op is Temp) {
             tempUses[op.id] = (tempUses[op.id] ?? 0) + 1;
           } else if (op is Local) {
@@ -114,73 +114,6 @@ class MoveCoalescingPass implements IrPass {
         }
       }
     }
-  }
-
-  List<IrOperand> _readOperandsOf(IrInst inst) {
-    final ops = <IrOperand>[];
-
-    void add(IrOperand? op) {
-      if (op != null) ops.add(op);
-    }
-
-    void addAll(List<IrOperand> list) => ops.addAll(list);
-
-    if (inst is Move) {
-      add(inst.src);
-    } else if (inst is BinOp) {
-      add(inst.left);
-      add(inst.right);
-    } else if (inst is UnOp) {
-      add(inst.src);
-    } else if (inst is Concat) {
-      addAll(inst.srcs);
-    } else if (inst is Len) {
-      add(inst.src);
-    } else if (inst is GetTable) {
-      add(inst.src);
-      add(inst.key);
-    } else if (inst is SetTable) {
-      add(inst.src);
-      add(inst.key);
-      add(inst.value);
-    } else if (inst is SetUpval) {
-      add(inst.src);
-    } else if (inst is GetTabUp) {
-      add(inst.upval);
-      add(inst.key);
-    } else if (inst is SetTabUp) {
-      add(inst.upval);
-      add(inst.key);
-      add(inst.value);
-    } else if (inst is SetList) {
-      add(inst.dst);
-      addAll(inst.elements);
-    } else if (inst is Call) {
-      add(inst.func);
-      addAll(inst.args);
-    } else if (inst is TailCall) {
-      add(inst.func);
-      addAll(inst.args);
-    } else if (inst is Self) {
-      add(inst.src);
-      add(inst.key);
-    } else if (inst is Return) {
-      add(inst.dst);
-      addAll(inst.resultSlots);
-    } else if (inst is NumericFor) {
-      add(inst.base);
-    } else if (inst is LoopBack) {
-      add(inst.base);
-    } else if (inst is IterFor) {
-      add(inst.generator);
-    } else if (inst is TForCall) {
-      add(inst.generator);
-    } else if (inst is TestSet) {
-      add(inst.src);
-    } else if (inst is Branch) {
-      add(inst.cond);
-    }
-    return ops;
   }
 
   void _markReserved(IrInst inst, Set<String> reserved) {

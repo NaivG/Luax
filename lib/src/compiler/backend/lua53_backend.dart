@@ -81,26 +81,22 @@ class _State {
   }
 
   void _emitBlocks() {
-    for (int bi = 0; bi < fn.blocks.length; bi++) {
-      final lb = fn.blocks[bi];
-      blockStartPc[bi] = code.length;
-      for (int i = 0; i < lb.insts.length; i++) {
-        final inst = lb.insts[i];
+    final pendingForPreps = <int>[];
+    for (final lb in fn.blocks) {
+      blockStartPc[lb.id] = code.length;
+      for (final inst in lb.insts) {
         if (inst is LirForPrep) {
-          forPrepToForLoop[code.length] = -1; // patched by _patchForLoops
+          pendingForPreps.add(code.length);
         } else if (inst is LirForLoop) {
-          // Pair with the most recent FORPREP that's still unpaired
-          // (stack order, so nested loops pair correctly).
-          int? pendingKey;
-          for (final k in forPrepToForLoop.keys) {
-            if (forPrepToForLoop[k] == -1) pendingKey = k;
-          }
-          if (pendingKey != null) {
-            forPrepToForLoop[pendingKey] = code.length;
-            forLoopToForPrep[code.length] = pendingKey;
+          // Pair with the most recent unpaired FORPREP (stack order, so
+          // nested loops pair correctly).
+          if (pendingForPreps.isNotEmpty) {
+            final prepPc = pendingForPreps.removeLast();
+            forPrepToForLoop[prepPc] = code.length;
+            forLoopToForPrep[code.length] = prepPc;
           }
         }
-        _emitOne(inst, lb.lineNums[i]);
+        _emitOne(inst);
       }
     }
   }
@@ -125,7 +121,8 @@ class _State {
     });
   }
 
-  void _emitOne(LirInst inst, int line) {
+  void _emitOne(LirInst inst) {
+    final line = inst.line;
     if (inst is LirMove) {
       _emitABC(line, OpCodeKind.MOVE, inst.a, inst.b, 0);
     } else if (inst is LirLoadK) {
@@ -135,10 +132,6 @@ class _State {
         _emitABx(line, OpCodeKind.LOADKX, inst.a, 0);
         _emitAx(line, OpCodeKind.EXTRAARG, inst.bx);
       }
-    } else if (inst is LirLoadKx) {
-      _emitABx(line, OpCodeKind.LOADKX, inst.a, 0);
-    } else if (inst is LirExtraArg) {
-      _emitAx(line, OpCodeKind.EXTRAARG, inst.ax);
     } else if (inst is LirLoadNil) {
       _emitABC(line, OpCodeKind.LOADNIL, inst.a, inst.b, 0);
     } else if (inst is LirLoadBool) {
@@ -288,9 +281,6 @@ class _State {
       case BinOpKind.le:
       case BinOpKind.ge:
         return OpCodeKind.LE;
-      case BinOpKind.and_:
-      case BinOpKind.or_:
-        return OpCodeKind.MOVE;
     }
   }
 

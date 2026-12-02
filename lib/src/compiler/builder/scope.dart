@@ -19,6 +19,10 @@ class Scope {
   final Map<String, LocalSlot> locals = <String, LocalSlot>{};
   final Set<String> capturedNames = <String>{};
 
+  /// Defining slot for every name in [capturedNames]. The capture site knows
+  /// which shadowed local is visible; later resolution by name alone cannot.
+  final Map<String, LocalSlot> capturedLocals = <String, LocalSlot>{};
+
   Scope(this.parent, this.scopeLv, this.breakable,
       {this.isFunctionRoot = false});
 
@@ -41,16 +45,19 @@ class Scope {
   /// function boundaries: a name referenced from a sub-function is an
   /// upvalue of the sub-function but a plain captured local of the scope
   /// where it is defined in the enclosing function.
-  void markCaptured(String name) {
+  LocalSlot? markCaptured(String name) {
     final here = locals[name];
     if (here != null) {
       capturedNames.add(name);
-      return;
+      capturedLocals[name] = here;
+      return here;
     }
-    if (parent != null) {
-      parent!.markCaptured(name);
+    final found = parent?.markCaptured(name);
+    if (found != null) {
+      capturedNames.add(name);
+      capturedLocals[name] = found;
     }
-    capturedNames.add(name);
+    return found;
   }
 }
 

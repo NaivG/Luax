@@ -60,7 +60,7 @@ class IrVerifier {
     List<String> errors,
     String Function(String) where,
   ) {
-    final operands = _operandsOf(inst);
+    final operands = operandsOf(inst);
     for (final op in operands) {
       if (op is Local) {
         if (op.slot < 0 || op.slot >= fn.locals.length) {
@@ -83,99 +83,5 @@ class IrVerifier {
         }
       }
     }
-  }
-
-  static List<IrOperand> _operandsOf(IrInst inst) {
-    final ops = <IrOperand>[];
-
-    void add(IrOperand? op) {
-      if (op != null) ops.add(op);
-    }
-
-    void addAll(List<IrOperand> list) => ops.addAll(list);
-
-    if (inst is Reserve) {
-      add(inst.dst);
-    } else if (inst is LoadConst) {
-      add(inst.dst);
-    } else if (inst is LoadNil) {
-      add(inst.dst);
-    } else if (inst is LoadBool) {
-      add(inst.dst);
-    } else if (inst is Move) {
-      add(inst.dst);
-      add(inst.src);
-    } else if (inst is BinOp) {
-      add(inst.dst);
-      add(inst.left);
-      add(inst.right);
-    } else if (inst is UnOp) {
-      add(inst.dst);
-      add(inst.src);
-    } else if (inst is Concat) {
-      add(inst.dst);
-      addAll(inst.srcs);
-    } else if (inst is Len) {
-      add(inst.dst);
-      add(inst.src);
-    } else if (inst is GetTable) {
-      add(inst.dst);
-      add(inst.src);
-      add(inst.key);
-    } else if (inst is SetTable) {
-      add(inst.src);
-      add(inst.key);
-      add(inst.value);
-    } else if (inst is GetUpval) {
-      add(inst.dst);
-    } else if (inst is SetUpval) {
-      add(inst.src);
-    } else if (inst is GetTabUp) {
-      add(inst.dst);
-      add(inst.upval);
-      add(inst.key);
-    } else if (inst is SetTabUp) {
-      add(inst.upval);
-      add(inst.key);
-      add(inst.value);
-    } else if (inst is NewTable) {
-      add(inst.dst);
-    } else if (inst is SetList) {
-      add(inst.dst);
-      addAll(inst.elements);
-    } else if (inst is Call) {
-      add(inst.func);
-      addAll(inst.args);
-      addAll(inst.resultSlots);
-    } else if (inst is TailCall) {
-      add(inst.func);
-      addAll(inst.args);
-    } else if (inst is Self) {
-      add(inst.dst);
-      add(inst.src);
-      add(inst.key);
-    } else if (inst is Vararg) {
-      add(inst.dst);
-      addAll(inst.resultSlots);
-    } else if (inst is Closure) {
-      add(inst.dst);
-    } else if (inst is Return) {
-      add(inst.dst);
-      addAll(inst.resultSlots);
-    } else if (inst is NumericFor) {
-      add(inst.base);
-    } else if (inst is LoopBack) {
-      add(inst.base);
-    } else if (inst is IterFor) {
-      add(inst.generator);
-    } else if (inst is TForCall) {
-      add(inst.generator);
-    } else if (inst is TestSet) {
-      add(inst.dst);
-      add(inst.src);
-    } else if (inst is Branch) {
-      add(inst.cond);
-    }
-    return ops;
   }
 }

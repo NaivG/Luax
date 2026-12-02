@@ -185,7 +185,9 @@ class Optimizer {
   }
 
   static bool isVarargOrFuncCall(Exp exp) {
-    return exp is VarargExp || exp is FuncCallExp;
+    // Keep this in sync with ExpHelper.isVarargOrFuncCall: `await f()` is
+    // multi-value too, so folding `x or await f()` would truncate it.
+    return exp is VarargExp || exp is FuncCallExp || exp is AwaitExp;
   }
 
   static int? castToInteger(Exp exp) {

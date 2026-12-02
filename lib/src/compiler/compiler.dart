@@ -13,10 +13,14 @@ class Compiler {
       {CompileOptions options = CompileOptions.baseline}) {
     Block ast = Parser.parse(chunk, chunkName);
     IrFunction hir = HirBuilder.build(ast);
-    final pipeline = PassPipeline(options);
-    pipeline.runHir(hir);
+    // `none`/`baseline` under the fixed policy have no passes at all; skip
+    // building and walking the pipeline for the default compile path.
+    final needsPipeline =
+        options.policy == OptPolicy.auto || options.level == OptLevel.optimized;
+    final pipeline = needsPipeline ? PassPipeline(options) : null;
+    pipeline?.runHir(hir);
     LirFunction lir = LirBuilder.lower(hir);
-    pipeline.runLir(lir);
+    pipeline?.runLir(lir);
     Prototype proto = Lua53Backend().emitModule(lir);
     _setSource(proto, chunkName);
     return proto;

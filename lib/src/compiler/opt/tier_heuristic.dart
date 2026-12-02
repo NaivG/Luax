@@ -108,8 +108,6 @@ class FunctionMetrics {
       case BinOpKind.gt:
       case BinOpKind.le:
       case BinOpKind.ge:
-      case BinOpKind.and_:
-      case BinOpKind.or_:
         return false;
     }
   }

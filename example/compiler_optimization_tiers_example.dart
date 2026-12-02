@@ -30,7 +30,7 @@ void main() {
   final baseline = _eval(script, CompileOptions.baseline);
 
   // 2. Optimized: runs the v1 HIR pass set (ConstPropagation +
-  //    MoveCoalescing + BranchSimplification) and the LIR LOADNIL peephole.
+  //    MoveCoalescing) and the LIR LOADNIL peephole.
   //    Use this when the chunk is recompiled often (e.g. in REPL or
   //    hot-reload scenarios) and the per-function size saving matters.
   final optimized = _eval(

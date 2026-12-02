@@ -391,7 +391,6 @@ List<IrPass> hirPassesFor(OptLevel level) => switch (level) {
   OptLevel.optimized => const [
     ConstPropagationPass(),
     MoveCoalescingPass(),
-    BranchSimplificationPass(),
   ],
 };
 
@@ -466,19 +465,21 @@ Replacements, all within the same block after a recorded definition:
    - `LoadConst` for arithmetic/bitwise results (reusing the same fold
      semantics as the parser `Optimizer`, including `0` divisor guards and
      integer/float rules);
-   - `LoadBool` for comparisons;
-   - `LoadConst` of the selected operand for `and_`/`or_` under Lua
-     truthiness rules.
-3. A `Branch` whose condition operand has a tracked fact is replaced:
+   - `LoadBool` for comparisons.
+3. A `Branch` whose condition operand has a tracked fact **or is a literal
+   `Const`** is replaced:
    - truthy → `Jump(trueBlockId, closeFromSlot)` when the true block is not
      the physical next block, otherwise removed;
    - falsy → `Jump(falseBlockId, closeFromSlot)`.
    The surviving jump keeps the original `closeFromSlot`.
 
 The fact map is discarded at the end of each block and cleared after any
-control-flow barrier (contract 4). Calls and table/upvalue writes do **not**
-clear facts: they cannot change the value of a local slot or temp, and HIR
-operands are symbolic, so there is no register-aliasing issue at this level.
+control-flow barrier (contract 4). In addition, any instruction that can run
+arbitrary Lua code (calls and operations with metamethods: `Call`, `BinOp`,
+`UnOp`, `Concat`, `Len`, `GetTable`, `SetTable`, `GetTabUp`, `SetTabUp`,
+`Self`) clears the **local** facts, because user code can mutate a captured
+local through an upvalue. Temp facts survive: temps cannot be captured or
+observed by user code.
 
 This one pass is where most of the v1 benefit comes from. Example:
 
@@ -511,26 +512,13 @@ Two conservative patterns only:
    replace both with a single `LoadConst dst, ref`.
    The same pattern applies to `LoadBool`/`LoadNil` followed by `Move`.
 
-Pattern 2 additionally requires that the loaded source has **exactly one
-use** (the `Move` being folded), so removing the load cannot strand a later
-use, and that `dst` was already reserved earlier in the same block, so the
+Pattern 2 additionally requires that the loaded source is a `Temp` with
+**exactly one use** (the `Move` being folded), so removing the load cannot
+strand a later use or drop the initialization of a captured local, and that
+`dst` was already reserved earlier in the same block, so the
 register-allocation ordering is unchanged.
 
-### 8.3 `BranchSimplificationPass` (HIR)
-
-Handles `Branch` instructions whose condition operand is already `Const`
-(for example a residual produced by a future pass, or any HIR pattern that
-starts that way):
-
-- truthy constant → `Jump` to the true block or delete if the true block is
-  the fall-through block;
-- falsy constant → `Jump(falseBlockId, closeFromSlot)`;
-- otherwise leave unchanged.
-
-This is a safety-net pass. `ConstPropagationPass` handles the common case
-where the condition's constness is only known from a tracked fact.
-
-### 8.4 `LoadNilFoldingPass` (LIR peephole)
+### 8.3 `LoadNilFoldingPass` (LIR peephole)
 
 Runs after lowering, on `LirBlock.insts`:
 
@@ -539,8 +527,7 @@ Runs after lowering, on `LirBlock.insts`:
   `LirLoadNil(firstA, count - 1)`.
 - If a run exceeds 255 registers, split at 255 (`B` is a 9-bit field; the
   register allocator already rejects more than 255 registers).
-- The merged instruction keeps the first instruction's line, and the
-  parallel `LirBlock.lineNums` list is rebuilt with the same rule.
+- The merged instruction keeps the first instruction's line.
 - Debug markers (`LirOpenLocal`/`LirCloseLocal`) are separate instructions,
   so they naturally prevent merging across them.
 
@@ -621,9 +608,9 @@ accesses.
    or make `auto` the default later once callers have collected
    enough evidence that the heuristic pays for itself?
 3. **v1 pass set:** is the conservative set
-   (const propagation + move coalescing + branch simplification +
-   LOADNIL peephole) the right scope, or should `LoadNilFoldingPass` be
-   deferred to v2?
+   (const propagation, including constant-condition branches, + move
+   coalescing + LOADNIL peephole) the right scope, or should
+   `LoadNilFoldingPass` be deferred to v2?
 4. **`none` semantics:** keep parser constant folding always on in v1
    (recommended), or also add a `foldConstants` switch to the parser so
    `none` is a true `-O0`?

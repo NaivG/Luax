@@ -156,7 +156,7 @@ Platform-specific behavior is abstracted through `lib/src/platform/`, with separ
 
 ### Compile-Time Optimization Tiers
 
-`lib/src/compiler/opt/` adds `OptLevel` (`none`/`baseline`/`optimized`) under `OptPolicy` (`fixed`/`auto`) via `CompileOptions`, passed to `LuaState.load`/`loadStringX`. The v1 pass set (const propagation, move coalescing, branch simplification, LOADNIL folding) is applied per-function; `baseline` stays byte-for-byte identical to the pre-tiering compiler (guarded by `test/codegen/golden_dump_test.dart`).
+`lib/src/compiler/opt/` adds `OptLevel` (`none`/`baseline`/`optimized`) under `OptPolicy` (`fixed`/`auto`) via `CompileOptions`, passed to `LuaState.load`/`loadStringX`. The v1 pass set (const propagation with constant-branch collapsing, move coalescing, LOADNIL folding) is applied per-function; `baseline` stays byte-for-byte identical to the pre-tiering compiler (guarded by `test/codegen/golden_dump_test.dart`).
 
 ## Key Test Patterns
 

@@ -237,8 +237,7 @@ class Return extends IrInst {
 /// loop body in the same block).
 class NumericFor extends IrInst {
   final IrOperand base; // R(base), R(base+1), R(base+2) = init/limit/step
-  final int forPrepPcInBlock; // pc of this FORPREP within its block
-  NumericFor(super.line, this.base, this.forPrepPcInBlock);
+  NumericFor(super.line, this.base);
 }
 
 /// Back-edge of a numeric for-loop: encodes FORLOOP that re-checks the
@@ -361,8 +360,60 @@ enum BinOpKind {
   gt,
   le,
   ge,
-  and_,
-  or_,
 }
 
 enum UnOpKind { not_, neg, bnot, len }
+
+/// Operands *read* by [inst]. Destinations are intentionally excluded; use
+/// [operandsOf] when both reads and writes matter.
+List<IrOperand> readOperandsOf(IrInst inst) => switch (inst) {
+      Move(:final src) => [src],
+      BinOp(:final left, :final right) => [left, right],
+      UnOp(:final src) => [src],
+      Concat(:final srcs) => srcs,
+      Len(:final src) => [src],
+      GetTable(:final src, :final key) => [src, key],
+      SetTable(:final src, :final key, :final value) => [src, key, value],
+      SetUpval(:final src) => [src],
+      GetTabUp(:final upval, :final key) => [upval, key],
+      SetTabUp(:final upval, :final key, :final value) => [upval, key, value],
+      SetList(:final dst, :final elements) => [dst, ...elements],
+      Call(:final func, :final args) => [func, ...args],
+      TailCall(:final func, :final args) => [func, ...args],
+      Self(:final src, :final key) => [src, key],
+      Return(:final dst, :final resultSlots) => [dst, ...resultSlots],
+      NumericFor(:final base) => [base],
+      LoopBack(:final base) => [base],
+      IterFor(:final generator) => [generator],
+      TForCall(:final generator) => [generator],
+      TestSet(:final src) => [src],
+      Branch(:final cond) => [cond],
+      _ => const <IrOperand>[],
+    };
+
+/// Operands *written* by [inst].
+List<IrOperand> writtenOperandsOf(IrInst inst) => switch (inst) {
+      Reserve(:final dst) => [dst],
+      LoadConst(:final dst) => [dst],
+      LoadNil(:final dst) => [dst],
+      LoadBool(:final dst) => [dst],
+      Move(:final dst) => [dst],
+      BinOp(:final dst) => [dst],
+      UnOp(:final dst) => [dst],
+      Concat(:final dst) => [dst],
+      Len(:final dst) => [dst],
+      GetTable(:final dst) => [dst],
+      GetUpval(:final dst) => [dst],
+      GetTabUp(:final dst) => [dst],
+      NewTable(:final dst) => [dst],
+      Call(:final resultSlots) => resultSlots,
+      Self(:final dst) => [dst],
+      Vararg(:final dst, :final resultSlots) => [dst, ...resultSlots],
+      Closure(:final dst) => [dst],
+      TestSet(:final dst) => [dst],
+      _ => const <IrOperand>[],
+    };
+
+/// All operands referenced by [inst] (reads followed by writes).
+List<IrOperand> operandsOf(IrInst inst) =>
+    [...readOperandsOf(inst), ...writtenOperandsOf(inst)];

@@ -1,4 +1,5 @@
 import 'package:luax/lua.dart';
+import 'package:luax/src/compiler/ast/exp.dart';
 import 'package:luax/src/compiler/builder/hir_builder.dart';
 import 'package:luax/src/compiler/ir/ir_inst.dart';
 import 'package:luax/src/compiler/ir/ir_operand.dart';
@@ -145,6 +146,54 @@ void main() {
         '''),
         '5',
       );
+    });
+
+    test('captured local resolves to the shadow visible at closure creation',
+        () {
+      expect(
+        luaEval(r'''
+          local x = 1
+          do
+            local x = 2
+            local f = function() return x end
+            return f()
+          end
+        '''),
+        '2',
+      );
+    });
+
+    test('sibling closures capture different shadowed locals', () {
+      expect(
+        luaEval(r'''
+          local x = 1
+          local outer = function() return x end
+          do
+            local x = 2
+            local inner = function() return x end
+            return outer() .. "," .. inner()
+          end
+        '''),
+        '1,2',
+      );
+    });
+
+    test('integer and float constants keep distinct pool entries', () {
+      expect(
+        luaEval(r'''
+          local a, b = 1, 1.0
+          return math.type(a) .. "," .. math.type(b)
+        '''),
+        'integer,float',
+      );
+    });
+  });
+
+  group('parser folding', () {
+    test('logical folding leaves a multi-value await intact', () {
+      final block = Parser.parse('return false or await f()', '=await');
+      expect(block.retExps!.single, isA<BinopExp>(),
+          reason: 'folding to AwaitExp would turn one value into many');
     });
   });
 
