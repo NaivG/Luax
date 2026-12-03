@@ -16,7 +16,7 @@ cdd6a8a1	closure mutation
 4d2971dd	table constructor multret
 1174db50	table constructor vararg
 b7564f33	multiple assignment
-27da1108	short circuit
+48f67f78	short circuit
 98a89c33	comparisons
 a16fb450	concat
 39d157e9	tail call

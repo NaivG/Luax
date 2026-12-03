@@ -189,10 +189,13 @@ class HirBuilder {
     _cur.currentBlock = condBlock;
     final t = Temp(_cur.nextTempId++);
     _processExp(node.exp, t, 1);
-    // TEST (truthy -> fall through into the body); JMP -> exit when false.
-    // The false target is patched after the body scope exits.
-    _emit(Branch(ExpHelper.lastLineOf(node.exp), t, -1, -1, null));
-    final branchIdx = condBlock.insts.length - 1;
+    // JMP -> exit when false.
+    // The false target is patched after the body scope exits. The condition
+    // may span several blocks (logical expressions create their own
+    // continuation blocks), so emit into the block it falls through to and
+    // keep a reference to the branch.
+    final branch = Branch(ExpHelper.lastLineOf(node.exp), t, -1, -1, null);
+    _emit(branch);
     final bodyBlock = _newBlock();
     _cur.currentBlock = bodyBlock;
     _enterScope(breakable: true);
@@ -200,7 +203,7 @@ class HirBuilder {
     _closeUpvalsAtEnd(node.block.lastLine);
     _emit(Jump(node.block.lastLine, condBlock.id, null));
     _exitScope();
-    (condBlock.insts[branchIdx] as Branch).falseBlockId = _cur.currentBlock.id;
+    branch.falseBlockId = _cur.currentBlock.id;
   }
 
   void _processRepeatStat(RepeatStat node) {
@@ -800,15 +803,20 @@ class HirBuilder {
       final isOr = node.op == TokenKind.TOKEN_OP_OR;
       final b = Temp(_cur.nextTempId++);
       _processExp(node.exp1, b, 1);
-      // Legacy layout: TESTSET dst, src, c ; JMP over exp2 ; exp2 -> dst.
+      // Legacy layout: TESTSET dst, src, c ; JMP over exp2 ; exp2 -> tmp ;
+      // MOVE dst, tmp ; cont. The continuation block must be laid out after
+      // exp2 *and* its completion MOVE.
       _emit(TestSet(node.line, target, b, isOr ? 1 : 0));
-      final contBlock = _newBlock();
-      _emit(Jump(node.line, contBlock.id, null));
+      final jumpBlock = _cur.currentBlock;
+      final jumpIdx = jumpBlock.insts.length;
+      _emit(Jump(node.line, -1, null));
       // Legacy ARG_REG evaluates exp2 into its own temp, then MOVEs the
       // result into the destination register.
       final exp2Tmp = Temp(_cur.nextTempId++);
       _processExp(node.exp2, exp2Tmp, 1);
       _emit(Move(node.line, target, exp2Tmp));
+      final contBlock = _newBlock();
+      jumpBlock.insts[jumpIdx] = Jump(node.line, contBlock.id, null);
       _cur.currentBlock = contBlock;
       return;
     }
