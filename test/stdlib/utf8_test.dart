@@ -454,6 +454,103 @@ return count
   });
 
   // -----------------------------------------------------------------------
+  // utf8.encode
+  // -----------------------------------------------------------------------
+  group('utf8.encode', () {
+    test('ASCII is unchanged', () {
+      final ls = LuaState.newState();
+      ls.openLibs();
+      final r = evalStr(ls, 'utf8.encode("yyds")');
+      expect(r, equals('yyds'));
+      expect(r.codeUnits, equals([0x79, 0x79, 0x64, 0x73]));
+    });
+
+    test('Chinese becomes 3 bytes per character', () {
+      final ls = LuaState.newState();
+      ls.openLibs();
+      // 马 = U+9A6C -> E9 A9 AC, 头 = U+5934 -> E5 A4 B4
+      final r = evalStr(ls, 'utf8.encode("马头")');
+      expect(r.codeUnits, equals([0xE9, 0xA9, 0xAC, 0xE5, 0xA4, 0xB4]));
+      // A byte string is what string.len/string.byte see.
+      expect(evalInt(ls, '#utf8.encode("马头")'), equals(6));
+    });
+
+    test('two-byte and four-byte boundaries', () {
+      final ls = LuaState.newState();
+      ls.openLibs();
+      // U+00E9 -> C3 A9
+      expect(evalStr(ls, 'utf8.encode(utf8.char(0xE9))').codeUnits,
+          equals([0xC3, 0xA9]));
+      // U+10348 -> F0 90 8D 88
+      expect(evalStr(ls, 'utf8.encode(utf8.char(0x10348))').codeUnits,
+          equals([0xF0, 0x90, 0x8D, 0x88]));
+    });
+
+    test('empty string yields empty string', () {
+      final ls = LuaState.newState();
+      ls.openLibs();
+      expect(evalStr(ls, 'utf8.encode("")'), equals(''));
+    });
+
+    test('i/j slice the input', () {
+      final ls = LuaState.newState();
+      ls.openLibs();
+      // "ab马" -> bytes of "b马"
+      final r = evalStr(ls, 'utf8.encode("ab马", 2)');
+      expect(r.codeUnits, equals([0x62, 0xE9, 0xA9, 0xAC]));
+    });
+  });
+
+  // -----------------------------------------------------------------------
+  // utf8.decode
+  // -----------------------------------------------------------------------
+  group('utf8.decode', () {
+    test('round-trips through utf8.encode', () {
+      final ls = LuaState.newState();
+      ls.openLibs();
+      final r = evalStr(ls, 'utf8.decode(utf8.encode("马头 yyds"))');
+      expect(r, equals('马头 yyds'));
+    });
+
+    test('decodes explicit bytes', () {
+      final ls = LuaState.newState();
+      ls.openLibs();
+      // string.char builds the same byte string utf8.encode would.
+      final r = evalStr(ls, 'utf8.decode(string.char(0xE9, 0xA9, 0xAC))');
+      expect(r, equals('马'));
+    });
+
+    test('supplementary plane survives the round trip', () {
+      final ls = LuaState.newState();
+      ls.openLibs();
+      final r = evalStr(ls, 'utf8.decode(utf8.encode(utf8.char(0x10348)))');
+      expect(r.runes.single, equals(0x10348));
+    });
+
+    test('text input is returned unchanged', () {
+      final ls = LuaState.newState();
+      ls.openLibs();
+      // Not a byte string: already decoded text.
+      expect(evalStr(ls, 'utf8.decode("马头")'), equals('马头'));
+    });
+
+    test('rejects malformed bytes instead of substituting', () {
+      final ls = LuaState.newState();
+      ls.openLibs();
+      // 0xE9 starts a 3-byte sequence that is not continued.
+      ls.loadString('return utf8.decode(string.char(0xE9, 0x41))');
+      expect(() => ls.call(0, 1), throwsA(anything));
+    });
+
+    test('rejects a lone continuation byte', () {
+      final ls = LuaState.newState();
+      ls.openLibs();
+      ls.loadString('return utf8.decode(string.char(0x80))');
+      expect(() => ls.call(0, 1), throwsA(anything));
+    });
+  });
+
+  // -----------------------------------------------------------------------
   // utf8.charpattern
   // -----------------------------------------------------------------------
   group('utf8.charpattern', () {

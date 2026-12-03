@@ -12,7 +12,16 @@ import '../api/lua_type.dart';
 ///   utf8.codes(s)          – iterator over (position, codepoint)
 ///   utf8.len(s,i,j)        – count Unicode characters
 ///   utf8.offset(s,n,i)     – code-unit offset of n-th character
+///   utf8.encode(s)         – text to its UTF-8 byte string
+///   utf8.decode(s)         – UTF-8 byte string to text
 ///   utf8.charpattern       – Lua pattern (informational)
+///
+/// [utf8.encode] and [utf8.decode] bridge the two representations: a Lua
+/// string holds decoded Unicode here, while a *byte* string holds one code
+/// unit per byte (`string.char`/`string.byte` already work that way). Code
+/// that must speak a byte-oriented format — percent encoding, hashing, binary
+/// protocols — goes through `utf8.encode` first, then loops with `#s` and
+/// `string.byte`, exactly like stock Lua 5.3 over a UTF-8 string.
 class Utf8Lib {
   static const int _maxUnicode = 0x10FFFF;
 
@@ -28,6 +37,8 @@ class Utf8Lib {
     "codes": _utfCodes,
     "len": _utfLen,
     "offset": _utfOffset,
+    "encode": _utfEncode,
+    "decode": _utfDecode,
     "charpattern": null, // set in openUtf8Lib
   };
 
@@ -111,6 +122,91 @@ class Utf8Lib {
     if (pos >= 0) return pos;
     if (-pos > len) return 0;
     return len + pos + 1;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Helpers: the text <-> UTF-8 byte bridge
+  // ---------------------------------------------------------------------------
+
+  /// Encodes [cp] as 1-4 UTF-8 bytes, appended to [out].
+  static void _emitUtf8(List<int> out, int cp) {
+    if (cp < 0x80) {
+      out.add(cp);
+    } else if (cp < 0x800) {
+      out
+        ..add(0xC0 | (cp >> 6))
+        ..add(0x80 | (cp & 0x3F));
+    } else if (cp < 0x10000) {
+      out
+        ..add(0xE0 | (cp >> 12))
+        ..add(0x80 | ((cp >> 6) & 0x3F))
+        ..add(0x80 | (cp & 0x3F));
+    } else {
+      out
+        ..add(0xF0 | (cp >> 18))
+        ..add(0x80 | ((cp >> 12) & 0x3F))
+        ..add(0x80 | ((cp >> 6) & 0x3F))
+        ..add(0x80 | (cp & 0x3F));
+    }
+  }
+
+  /// UTF-8 bytes of the whole string [s].
+  static List<int> _utf8Bytes(String s) {
+    final out = <int>[];
+    for (final rune in s.runes) {
+      _emitUtf8(out, rune);
+    }
+    return out;
+  }
+
+  /// True when [s] is a byte string: one code unit per byte.
+  ///
+  /// [string.char] builds such a string, and so does [utf8.encode]. A text
+  /// string that happens to be ASCII is both, which is fine — the two
+  /// readings agree there.
+  static bool _isByteString(String s) => !s.codeUnits.any((cu) => cu > 0xFF);
+
+  /// Converts a byte string back to a UTF-8 text string.
+  static String _bytesToText(String s) {
+    final out = <int>[];
+    var i = 0;
+    final len = s.length;
+    while (i < len) {
+      final b = s.codeUnitAt(i);
+      final int width;
+      var cp = 0;
+      if (b < 0x80) {
+        cp = b;
+        width = 1;
+      } else if (b >= 0xC2 && b <= 0xDF) {
+        cp = b & 0x1F;
+        width = 2;
+      } else if (b >= 0xE0 && b <= 0xEF) {
+        cp = b & 0x0F;
+        width = 3;
+      } else if (b >= 0xF0 && b <= 0xF4) {
+        cp = b & 0x07;
+        width = 4;
+      } else {
+        throw const FormatException('Invalid UTF-8 byte');
+      }
+      if (i + width > len) {
+        throw const FormatException('Truncated UTF-8 sequence');
+      }
+      for (var k = 1; k < width; k++) {
+        final next = s.codeUnitAt(i + k);
+        if (next < 0x80 || next > 0xBF) {
+          throw const FormatException('Invalid UTF-8 continuation byte');
+        }
+        cp = (cp << 6) | (next & 0x3F);
+      }
+      if (cp > _maxUnicode) {
+        throw const FormatException('Invalid UTF-8 code point');
+      }
+      out.add(cp);
+      i += width;
+    }
+    return String.fromCharCodes(out);
   }
 
   // ---------------------------------------------------------------------------
@@ -304,6 +400,77 @@ class Utf8Lib {
       ls.pushInteger(idx + 1);
     } else {
       ls.pushNil();
+    }
+    return 1;
+  }
+
+  // ---------------------------------------------------------------------------
+  // utf8.encode(s [, i [, j]])
+  // ---------------------------------------------------------------------------
+
+  /// Returns the UTF-8 bytes of `s[i..j]` as a byte string.
+  ///
+  /// A byte string holds one code unit per byte, so `#s`, `string.byte`,
+  /// `string.sub` and `string.find` behave exactly as they do over a stock
+  /// Lua 5.3 UTF-8 byte string. Positions are code-unit positions into [s],
+  /// like the rest of this library.
+  ///
+  /// Stock Lua 5.3 has no such function: a string *is* bytes there, so
+  /// nothing has to be converted. Here a string is decoded Unicode, which is
+  /// why the explicit bridge exists.
+  static int _utfEncode(LuaState ls) {
+    final s = ls.checkString(1)!;
+    final len = s.length;
+    final posi = _posRelat(ls.optInteger(2, 1)!, len);
+    final posj = _posRelat(ls.optInteger(3, -1)!, len);
+
+    ls.argCheck(posi >= 1 && posi - 1 <= len, 2, "out of range");
+    ls.argCheck(posj <= len, 3, "out of range");
+
+    if (posi > posj) {
+      ls.pushString("");
+      return 1;
+    }
+
+    final slice = s.substring(posi - 1, posj);
+    final bytes = _utf8Bytes(slice);
+    ls.pushString(String.fromCharCodes(bytes)); // latin1: one char per byte
+    return 1;
+  }
+
+  // ---------------------------------------------------------------------------
+  // utf8.decode(s [, i [, j]])
+  // ---------------------------------------------------------------------------
+
+  /// Returns the text for the UTF-8 bytes `s[i..j]`, raising an error on
+  /// malformed input instead of silently substituting.
+  ///
+  /// [s] must be a byte string (see [utf8.encode]). A string that is not one
+  /// is already decoded text and is returned unchanged, so `utf8.decode` is
+  /// safe to apply to a value of unknown origin.
+  static int _utfDecode(LuaState ls) {
+    final s = ls.checkString(1)!;
+    if (!_isByteString(s)) {
+      ls.pushString(s);
+      return 1;
+    }
+
+    final len = s.length;
+    final posi = _posRelat(ls.optInteger(2, 1)!, len);
+    final posj = _posRelat(ls.optInteger(3, -1)!, len);
+
+    ls.argCheck(posi >= 1 && posi - 1 <= len, 2, "out of range");
+    ls.argCheck(posj <= len, 3, "out of range");
+
+    if (posi > posj) {
+      ls.pushString("");
+      return 1;
+    }
+
+    try {
+      ls.pushString(_bytesToText(s.substring(posi - 1, posj)));
+    } on FormatException catch (error) {
+      return ls.error2("invalid UTF-8 code (${error.message})");
     }
     return 1;
   }
